@@ -21,21 +21,43 @@ app.use(express.json());
 // Serve static files from root folder
 app.use(express.static(__dirname));
 
+// Load list of valid sovereign countries
+let countriesList = [];
+try {
+    countriesList = require('./countries.json');
+} catch (e) {
+    console.error("Could not load countries.json:", e.message);
+}
+
+// Map for case-insensitive country validation
+const countryMap = new Map();
+countriesList.forEach(c => {
+    countryMap.set(c.name.toLowerCase(), c);
+    countryMap.set(c.code.toLowerCase(), c);
+});
+
 // Default Route
 app.get('/', (req, res) => {
     res.sendFile(path.join(__dirname, 'index.html'));
 });
 
 // Storage for online users, rooms, and active challenges
-const onlineUsers = {};       // socket.id -> { socketId, userId, name, avatar, rating, inGame, roomId }
+const onlineUsers = {};       // socket.id -> { socketId, userId, name, username, country, countryFlag, avatar, rating, inGame, roomId }
 const rooms = {};             // roomId -> { p1: socketId, p2: socketId, p1Info, p2Info }
 const pendingChallenges = {}; // challengeId -> { challengeId, fromSocketId, toSocketId, fromInfo, toInfo, timer }
+
+// Fast in-memory user registry (works with or without MongoDB)
+const inMemoryUsers = new Map();      // googleId or userId -> userProfile
+const takenUsernames = new Map();     // lowercase username -> { googleId, username }
 
 function getPublicOnlineList() {
     return Object.values(onlineUsers).map(u => ({
         socketId: u.socketId,
         userId: u.userId,
         name: u.name,
+        username: u.username || u.name,
+        country: u.country || '',
+        countryFlag: u.countryFlag || '',
         avatar: u.avatar || '',
         rating: u.rating || 1200,
         inGame: !!u.inGame
@@ -54,16 +76,20 @@ io.on('connection', (socket) => {
     // 1. User registration for search & challenge
     socket.on('register-user', (userData) => {
         if (!userData || !userData.name) return;
+        const userId = userData.googleId || userData.userId || ('user_' + socket.id.substring(0, 6));
         onlineUsers[socket.id] = {
             socketId: socket.id,
-            userId: userData.googleId || userData.userId || ('user_' + socket.id.substring(0, 6)),
+            userId: userId,
             name: userData.name,
+            username: userData.username || userData.name,
+            country: userData.country || '',
+            countryFlag: userData.countryFlag || '',
             avatar: userData.profilePic || userData.avatar || '',
             rating: userData.rating || 1200,
             inGame: false,
             roomId: null
         };
-        console.log(`Registered player: ${userData.name} (${socket.id})`);
+        console.log(`Registered player: ${userData.username || userData.name} (${socket.id})`);
         
         // Notify the user about their registered status
         socket.emit('registered-success', onlineUsers[socket.id]);
@@ -76,20 +102,25 @@ io.on('connection', (socket) => {
         socket.emit('online-users-updated', getPublicOnlineList());
     });
 
-    // 3. Search online players by name or user ID
+    // 3. Search online players by name, username, or country
     socket.on('search-players', (data) => {
         const query = (data && data.query ? data.query : '').trim().toLowerCase();
-        const currentSender = onlineUsers[socket.id];
         const allList = Object.values(onlineUsers);
         
         const filtered = allList.filter(u => {
             if (u.socketId === socket.id) return false; // Don't include self
             if (!query) return true; // Empty query returns everyone online
-            return u.name.toLowerCase().includes(query) || (u.userId && u.userId.toLowerCase().includes(query));
+            const matchesName = u.name && u.name.toLowerCase().includes(query);
+            const matchesUsername = u.username && u.username.toLowerCase().includes(query);
+            const matchesCountry = u.country && u.country.toLowerCase().includes(query);
+            return matchesName || matchesUsername || matchesCountry;
         }).map(u => ({
             socketId: u.socketId,
             userId: u.userId,
             name: u.name,
+            username: u.username || u.name,
+            country: u.country || '',
+            countryFlag: u.countryFlag || '',
             avatar: u.avatar,
             rating: u.rating,
             inGame: !!u.inGame
@@ -113,7 +144,7 @@ io.on('connection', (socket) => {
         }
 
         if (targetUser.inGame) {
-            return socket.emit('challenge-error', `${targetUser.name} is currently in a match. Try again later!`);
+            return socket.emit('challenge-error', `${targetUser.username || targetUser.name} is currently in a match. Try again later!`);
         }
 
         const challengeId = 'chal_' + Math.random().toString(36).substring(2, 9);
@@ -122,7 +153,7 @@ io.on('connection', (socket) => {
         const timer = setTimeout(() => {
             if (pendingChallenges[challengeId]) {
                 const chal = pendingChallenges[challengeId];
-                io.to(chal.fromSocketId).emit('challenge-timeout', { message: `${targetUser.name} did not respond in time.` });
+                io.to(chal.fromSocketId).emit('challenge-timeout', { message: `${targetUser.username || targetUser.name} did not respond in time.` });
                 io.to(chal.toSocketId).emit('challenge-expired', { challengeId });
                 delete pendingChallenges[challengeId];
             }
@@ -141,15 +172,17 @@ io.on('connection', (socket) => {
         io.to(targetSocketId).emit('receive-challenge', {
             challengeId,
             fromSocketId: socket.id,
-            fromName: challenger.name,
+            fromName: challenger.username || challenger.name,
             fromAvatar: challenger.avatar,
+            fromCountry: challenger.country || '',
+            fromCountryFlag: challenger.countryFlag || '',
             fromRating: challenger.rating
         });
 
         // Notify sender that invite has been dispatched
         socket.emit('challenge-sent', {
             challengeId,
-            toName: targetUser.name,
+            toName: targetUser.username || targetUser.name,
             targetSocketId
         });
     });
@@ -171,7 +204,7 @@ io.on('connection', (socket) => {
         if (!accept) {
             if (challengerSocket) {
                 challengerSocket.emit('challenge-declined', {
-                    byName: challenge.toInfo.name
+                    byName: challenge.toInfo.username || challenge.toInfo.name
                 });
             }
             return;
@@ -211,8 +244,10 @@ io.on('connection', (socket) => {
             roomId,
             color: 'white',
             opponent: {
-                name: challenge.toInfo.name,
+                name: challenge.toInfo.username || challenge.toInfo.name,
                 avatar: challenge.toInfo.avatar,
+                country: challenge.toInfo.country || '',
+                countryFlag: challenge.toInfo.countryFlag || '',
                 rating: challenge.toInfo.rating
             }
         });
@@ -221,8 +256,10 @@ io.on('connection', (socket) => {
             roomId,
             color: 'black',
             opponent: {
-                name: challenge.fromInfo.name,
+                name: challenge.fromInfo.username || challenge.fromInfo.name,
                 avatar: challenge.fromInfo.avatar,
+                country: challenge.fromInfo.country || '',
+                countryFlag: challenge.fromInfo.countryFlag || '',
                 rating: challenge.fromInfo.rating
             }
         });
@@ -274,12 +311,24 @@ io.on('connection', (socket) => {
             io.to(rooms[roomId].p1).emit('game-start', {
                 roomId,
                 color: 'white',
-                opponent: { name: p2Info.name, avatar: p2Info.avatar, rating: p2Info.rating }
+                opponent: {
+                    name: p2Info.username || p2Info.name,
+                    avatar: p2Info.avatar,
+                    country: p2Info.country || '',
+                    countryFlag: p2Info.countryFlag || '',
+                    rating: p2Info.rating
+                }
             });
             socket.emit('game-start', {
                 roomId,
                 color: 'black',
-                opponent: { name: p1Info.name, avatar: p1Info.avatar, rating: p1Info.rating }
+                opponent: {
+                    name: p1Info.username || p1Info.name,
+                    avatar: p1Info.avatar,
+                    country: p1Info.country || '',
+                    countryFlag: p1Info.countryFlag || '',
+                    rating: p1Info.rating
+                }
             });
         } else {
             socket.emit('room-error', 'Room not found or already full!');
@@ -340,7 +389,7 @@ io.on('connection', (socket) => {
                 delete pendingChallenges[cid];
             } else if (chal.toSocketId === socket.id) {
                 clearTimeout(chal.timer);
-                io.to(chal.fromSocketId).emit('challenge-declined', { byName: user ? user.name : 'Opponent' });
+                io.to(chal.fromSocketId).emit('challenge-declined', { byName: user ? (user.username || user.name) : 'Opponent' });
                 delete pendingChallenges[cid];
             }
         }
@@ -371,29 +420,218 @@ if (MONGO_URI) {
       .catch(err => console.error("MongoDB Connection Error:", err.message));
 
     const userSchema = new mongoose.Schema({
-        googleId: String,
+        googleId: { type: String, unique: true, index: true },
         name: String,
+        username: { type: String, unique: true, sparse: true },
+        usernameLower: { type: String, unique: true, sparse: true },
         email: String,
         profilePic: String,
-        rating: { type: Number, default: 1200 },
-        isOnline: { type: Boolean, default: false }
+        country: String,
+        countryFlag: String,
+        rating: { type: Number, default: 1200, min: 500, max: 2100 },
+        isOnline: { type: Boolean, default: false },
+        createdAt: { type: Date, default: Date.now }
     });
     User = mongoose.model('User', userSchema);
 } else {
     console.log("Info: Running in fast in-memory mode without MongoDB.");
 }
 
+// -------------------------------------------------------------
+// PROFILE VALIDATION & ONBOARDING REST API
+// -------------------------------------------------------------
+
+// API 1: List all valid countries
+app.get('/api/countries', (req, res) => {
+    res.json(countriesList);
+});
+
+// Helper for validating username format: 3-15 chars, alphanumeric or underscore
+function isValidUsernameFormat(username) {
+    if (!username || typeof username !== 'string') return false;
+    const trimmed = username.trim();
+    if (trimmed.length < 3 || trimmed.length > 15) return false;
+    return /^[a-zA-Z0-9_]{3,15}$/.test(trimmed);
+}
+
+// API 2: Check username availability
+app.get('/api/user/check-username', async (req, res) => {
+    try {
+        const rawUsername = (req.query.username || '').trim();
+        const googleId = (req.query.googleId || '').trim();
+
+        if (!rawUsername) {
+            return res.json({ available: false, message: "Username cannot be empty." });
+        }
+
+        if (rawUsername.length < 3) {
+            return res.json({ available: false, message: "Username must be at least 3 characters." });
+        }
+
+        if (rawUsername.length > 15) {
+            return res.json({ available: false, message: "Username cannot exceed 15 characters." });
+        }
+
+        if (!/^[a-zA-Z0-9_]+$/.test(rawUsername)) {
+            return res.json({ available: false, message: "Only letters, numbers, and underscores (_) are allowed." });
+        }
+
+        const lower = rawUsername.toLowerCase();
+
+        // 1. Check in MongoDB if available
+        if (User) {
+            const existing = await User.findOne({ usernameLower: lower });
+            if (existing && existing.googleId !== googleId) {
+                return res.json({ available: false, message: "Username is already taken by another player." });
+            }
+        }
+
+        // 2. Check in in-memory registry
+        const memExisting = takenUsernames.get(lower);
+        if (memExisting && memExisting.googleId !== googleId) {
+            return res.json({ available: false, message: "Username is already taken by another player." });
+        }
+
+        return res.json({ available: true, message: "Username is available!" });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API 3: Get user profile by Google ID
+app.get('/api/user/profile', async (req, res) => {
+    try {
+        const googleId = (req.query.googleId || '').trim();
+        if (!googleId) {
+            return res.status(400).json({ error: "googleId parameter required" });
+        }
+
+        // Check MongoDB
+        if (User) {
+            const user = await User.findOne({ googleId });
+            if (user && user.username) {
+                return res.json({ exists: true, user });
+            }
+        }
+
+        // Check In-Memory
+        const memUser = inMemoryUsers.get(googleId);
+        if (memUser && memUser.username) {
+            return res.json({ exists: true, user: memUser });
+        }
+
+        return res.json({ exists: false });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// API 4: Complete / Save User Profile (with strict validation)
+app.post('/api/user/complete-profile', async (req, res) => {
+    try {
+        let { googleId, name, email, profilePic, username, country, rating } = req.body;
+
+        if (!googleId) {
+            return res.status(400).json({ error: "Missing user identification (googleId)." });
+        }
+
+        name = (name || 'Player').trim();
+        username = (username || '').trim();
+        country = (country || '').trim();
+        const ratingNum = parseInt(rating, 10);
+
+        // 1. Validate Username (Length: 3 to 15, valid chars, uniqueness)
+        if (!isValidUsernameFormat(username)) {
+            return res.status(400).json({
+                error: "Invalid username! Must be 3 to 15 characters long and contain only letters, numbers, or underscores."
+            });
+        }
+
+        const lowerUsername = username.toLowerCase();
+
+        // Check uniqueness in DB
+        if (User) {
+            const existing = await User.findOne({ usernameLower: lowerUsername });
+            if (existing && existing.googleId !== googleId) {
+                return res.status(400).json({ error: "Username is already taken. Please choose another username." });
+            }
+        }
+
+        // Check uniqueness in in-memory map
+        const memExisting = takenUsernames.get(lowerUsername);
+        if (memExisting && memExisting.googleId !== googleId) {
+            return res.status(400).json({ error: "Username is already taken. Please choose another username." });
+        }
+
+        // 2. Validate Country (Must exist in authoritative world countries list)
+        const countryObj = countryMap.get(country.toLowerCase());
+        if (!countryObj) {
+            return res.status(400).json({
+                error: "Invalid country! Please select a recognized sovereign country from the list."
+            });
+        }
+
+        // 3. Validate ELO Rating (500 to 2100)
+        if (isNaN(ratingNum) || ratingNum < 500 || ratingNum > 2100) {
+            return res.status(400).json({
+                error: "Invalid ELO rating! Starting rating must be between 500 and 2100."
+            });
+        }
+
+        const profileData = {
+            googleId,
+            name,
+            username,
+            usernameLower: lowerUsername,
+            email: email || '',
+            profilePic: profilePic || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(username)}`,
+            country: countryObj.name,
+            countryCode: countryObj.code,
+            countryFlag: countryObj.flag,
+            rating: ratingNum
+        };
+
+        // Persist to MongoDB if connected
+        if (User) {
+            let user = await User.findOne({ googleId });
+            if (user) {
+                Object.assign(user, profileData);
+                await user.save();
+            } else {
+                user = await User.create(profileData);
+            }
+        }
+
+        // Persist in memory
+        inMemoryUsers.set(googleId, profileData);
+        takenUsernames.set(lowerUsername, { googleId, username });
+
+        console.log(`Profile completed successfully for @${username} (${countryObj.name}, ELO: ${ratingNum})`);
+        return res.json({ success: true, user: profileData });
+
+    } catch (err) {
+        console.error("Profile completion error:", err);
+        res.status(500).json({ error: err.message });
+    }
+});
+
 // Search User API (fallback / db support)
 app.get('/api/users/search', async (req, res) => {
     try {
         const query = req.query.q || '';
         if (User) {
-            const users = await User.find({ name: { $regex: query, $options: 'i' } }).limit(10);
+            const users = await User.find({
+                $or: [
+                    { name: { $regex: query, $options: 'i' } },
+                    { username: { $regex: query, $options: 'i' } }
+                ]
+            }).limit(10);
             return res.json(users);
         }
         // Fallback to online users list if no DB
         const results = Object.values(onlineUsers).filter(u => 
-            u.name.toLowerCase().includes(query.toLowerCase())
+            (u.name && u.name.toLowerCase().includes(query.toLowerCase())) ||
+            (u.username && u.username.toLowerCase().includes(query.toLowerCase()))
         );
         res.json(results);
     } catch (err) {
@@ -401,7 +639,7 @@ app.get('/api/users/search', async (req, res) => {
     }
 });
 
-// User Sync API Route
+// User Sync API Route (legacy fallback)
 app.post('/api/user/sync', async (req, res) => {
     try {
         const { googleId, name, email, profilePic } = req.body;

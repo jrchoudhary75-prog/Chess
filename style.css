@@ -829,3 +829,127 @@ body {
     cursor: pointer;
     border: 2px solid transparent;
 }
+
+/* =========================================
+   ONBOARDING / PROFILE SETUP MODAL
+   ========================================= */
+.onboarding-card {
+    max-width: 440px !important;
+    text-align: left !important;
+    padding: 24px 20px !important;
+    max-height: 92vh;
+    overflow-y: auto;
+}
+
+.onboarding-header {
+    text-align: center;
+    margin-bottom: 16px;
+}
+
+.onboarding-avatar-preview {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    border: 2.5px solid var(--green-primary);
+    object-fit: cover;
+    margin: 0 auto 8px;
+    display: block;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.5);
+}
+
+.form-group {
+    margin-bottom: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.form-label {
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+
+.form-input, .form-select {
+    width: 100%;
+    min-height: 42px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-color);
+    background: var(--bg-subtle);
+    color: #fff;
+    font-size: 0.9rem;
+    outline: none;
+    transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.form-input:focus, .form-select:focus {
+    border-color: var(--green-primary);
+    box-shadow: 0 0 0 2px rgba(129, 182, 76, 0.25);
+}
+
+.form-select option {
+    background: #262421;
+    color: #fff;
+}
+
+.validation-hint {
+    font-size: 0.76rem;
+    margin-top: 3px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.hint-info { color: var(--text-muted); }
+.hint-success { color: #4ade80; font-weight: 600; }
+.hint-error { color: var(--red-danger); font-weight: 600; }
+.hint-loading { color: #facc15; }
+
+.elo-presets {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 6px;
+    margin-top: 6px;
+}
+
+.elo-chip {
+    padding: 7px 4px;
+    border-radius: 6px;
+    border: 1px solid var(--border-color);
+    background: #363431;
+    color: #bbb;
+    font-size: 0.72rem;
+    font-weight: 600;
+    cursor: pointer;
+    text-align: center;
+    transition: 0.15s;
+}
+
+.elo-chip:hover {
+    background: #484541;
+    color: #fff;
+}
+
+.elo-chip.active {
+    background: var(--green-dark);
+    color: #fff;
+    border-color: var(--green-primary);
+}
+
+.elo-badge-preview {
+    font-size: 0.75rem;
+    font-weight: 700;
+    padding: 2px 8px;
+    border-radius: 4px;
+    background: rgba(129, 182, 76, 0.15);
+    color: var(--green-primary);
+}
+
+.user-country-tag {
+    font-size: 0.82rem;
+    margin-left: 4px;
+}

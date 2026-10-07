@@ -862,7 +862,11 @@ window.registerUserWithSocket = function(user) {
     if (socket && user) {
         socket.emit('register-user', {
             userId: user.googleId || user.userId,
+            googleId: user.googleId || '',
             name: user.name,
+            username: user.username || user.name,
+            country: user.country || '',
+            countryFlag: user.countryFlag || '',
             profilePic: user.profilePic || '',
             rating: user.rating || 1200
         });
@@ -898,14 +902,18 @@ function renderOnlinePlayers(players) {
     }
 
     listEl.innerHTML = others.map(p => {
-        const avatar = p.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(p.name)}`;
+        const displayName = p.username || p.name;
+        const avatar = p.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(displayName)}`;
         const isBusy = p.inGame;
+        const flag = p.countryFlag ? `${p.countryFlag} ` : '';
         return `
             <div class="player-item">
                 <div class="player-meta">
-                    <img src="${avatar}" class="player-avatar-small" alt="${escapeHtml(p.name)}">
+                    <img src="${avatar}" class="player-avatar-small" alt="${escapeHtml(displayName)}">
                     <div>
-                        <div class="player-name-text">${escapeHtml(p.name)}</div>
+                        <div class="player-name-text">
+                            ${flag}<strong>@${escapeHtml(displayName)}</strong>
+                        </div>
                         <div style="display:flex; align-items:center; gap:6px; margin-top:2px;">
                             <span class="player-status-badge ${isBusy ? 'badge-ingame' : 'badge-online'}">
                                 ${isBusy ? 'In Match' : 'Online'}
@@ -914,7 +922,7 @@ function renderOnlinePlayers(players) {
                         </div>
                     </div>
                 </div>
-                <button class="btn-challenge" ${isBusy ? 'disabled' : ''} onclick="challengePlayer('${p.socketId}', '${escapeHtml(p.name)}')">
+                <button class="btn-challenge" ${isBusy ? 'disabled' : ''} onclick="challengePlayer('${p.socketId}', '${escapeHtml(displayName)}')">
                     ${isBusy ? 'In Game' : '⚔️ Invite'}
                 </button>
             </div>
@@ -1124,11 +1132,22 @@ if (socket) {
         const opp = data.opponent || { name: 'Friend (Online)', avatar: '', rating: 1200 };
         
         let oppName = document.getElementById('opponentNameText');
-        if (oppName) oppName.innerText = opp.name;
+        if (oppName) {
+            const oppFlag = opp.countryFlag ? `${opp.countryFlag} ` : '';
+            const oppTitle = opp.username || opp.name;
+            oppName.innerHTML = `${oppFlag}@${escapeHtml(oppTitle)}`;
+        }
+
+        let userHudName = document.getElementById('hud-player-name');
+        if (userHudName && window.currentUser) {
+            const userFlag = window.currentUser.countryFlag ? `${window.currentUser.countryFlag} ` : '';
+            const userTitle = window.currentUser.username || window.currentUser.name;
+            userHudName.innerHTML = `${userFlag}@${escapeHtml(userTitle)}`;
+        }
 
         let oppAvatar = document.getElementById('hud-opponent-avatar');
         if (oppAvatar) {
-            oppAvatar.src = opp.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(opp.name)}`;
+            oppAvatar.src = opp.avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(opp.username || opp.name)}`;
         }
 
         let oppBadge = document.getElementById('botRatingBadge');
