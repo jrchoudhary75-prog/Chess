@@ -257,16 +257,51 @@
     <main class="lobby-container" id="lobby-section">
       <div class="lobby-grid">
         
-        <!-- Card 1: Play vs AI Bot -->
-        <div class="card">
-          <h2>🤖 Play vs Computer</h2>
-          <p class="card-desc">Practice tactics and sharpen your skills against Stockfish AI with custom Elo difficulty.</p>
-          <button class="btn-action" onclick="startBotGame()">
-            <span>⚔️</span> Play with Bot
+        <!-- Card 1: Play Online (Ranked Matchmaking with ELO) -->
+        <div class="card card-featured">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <h2>⚡ Play Online</h2>
+            <span class="ranked-pill">🏆 Live ELO</span>
+          </div>
+          <p class="card-desc">Match with live players worldwide. Winner earns ELO rating points, loser loses ELO just like Chess.com!</p>
+          
+          <div class="time-control-picker">
+            <div class="tc-picker-label">Select Time Control:</div>
+            <div class="time-chips-grid">
+              <button type="button" class="time-chip" data-time="60" onclick="selectOnlineTime(60)">
+                <span class="tc-val">1 min</span>
+                <span class="tc-sub">Bullet ⚡</span>
+              </button>
+              <button type="button" class="time-chip" data-time="180" onclick="selectOnlineTime(180)">
+                <span class="tc-val">3 min</span>
+                <span class="tc-sub">Blitz 🔥</span>
+              </button>
+              <button type="button" class="time-chip active" data-time="300" onclick="selectOnlineTime(300)">
+                <span class="tc-val">5 min</span>
+                <span class="tc-sub">Blitz ⏱️</span>
+              </button>
+              <button type="button" class="time-chip" data-time="600" onclick="selectOnlineTime(600)">
+                <span class="tc-val">10 min</span>
+                <span class="tc-sub">Rapid ⏳</span>
+              </button>
+            </div>
+          </div>
+
+          <button class="btn-action btn-play-match" onclick="startOnlineMatchmaking()">
+            <span>⚔️</span> Play Online
           </button>
         </div>
 
-        <!-- Card 2: Play with Friend (Live Search & Online Players) -->
+        <!-- Card 2: Play vs AI Bot -->
+        <div class="card">
+          <h2>🤖 Play vs Computer</h2>
+          <p class="card-desc">Practice tactics and sharpen your skills against Stockfish AI with custom difficulty and clock timer.</p>
+          <button class="btn-action" onclick="startBotGame()">
+            <span>🎯</span> Play with Bot
+          </button>
+        </div>
+
+        <!-- Card 3: Play with Friend (Live Search & Online Players) -->
         <div class="card">
           <h2>👥 Play with Friends</h2>
           <p class="card-desc">Search players online by username or challenge active players directly with a single tap.</p>
@@ -290,19 +325,6 @@
             </div>
           </div>
 
-          <!-- Room Code Fallback / Sharing -->
-          <div class="room-code-section">
-            <div style="font-size: 0.78rem; color: var(--text-secondary); margin-bottom: 8px; font-weight: 600;">
-              OR SHARE PRIVATE ROOM CODE
-            </div>
-            <div style="display: flex; gap: 8px;">
-              <button onclick="createPrivateGame()" class="btn-action btn-secondary" style="flex: 1; font-size: 0.8rem; padding: 8px;">Create Code</button>
-              <input type="text" id="roomCodeInput" placeholder="Code" class="search-input" style="flex: 1; text-transform: uppercase;">
-              <button onclick="joinPrivateGame()" class="btn-action" style="flex: 0.8; font-size: 0.8rem; padding: 8px;">Join</button>
-            </div>
-            <div id="roomStatusText" style="margin-top: 6px; color: var(--green-primary); font-size: 0.8rem; text-align: center;"></div>
-          </div>
-
         </div>
 
       </div>
@@ -320,8 +342,9 @@
                   <div class="player-info">
                       <img id="hud-opponent-avatar" class="player-hud-avatar" src="https://api.dicebear.com/7.x/bottts/svg?seed=Bot" alt="Opponent">
                       <span class="player-name" id="opponentNameText">Stockfish Bot</span>
+                      <span class="rating-tag" id="botRatingBadge">Elo 2100</span>
                   </div>
-                  <span class="rating-tag" id="botRatingBadge">Elo 2100</span>
+                  <div id="opponent-clock" class="chess-clock">05:00</div>
               </div>
 
               <!-- Responsive Chessboard -->
@@ -332,8 +355,9 @@
                   <div class="player-info">
                       <img id="hud-player-avatar" class="player-hud-avatar" src="" alt="You">
                       <span class="player-name" id="hud-player-name">You</span>
+                      <span class="rating-tag" id="userRatingBadge">1200</span>
                   </div>
-                  <span class="rating-tag" id="userRatingBadge">1200</span>
+                  <div id="user-clock" class="chess-clock">05:00</div>
               </div>
 
           </div>
@@ -368,6 +392,22 @@
 
   <!-- 4. MODALS -->
 
+  <!-- Matchmaking Queue Modal -->
+  <div id="matchmakingModal" class="modal-overlay hidden">
+    <div class="modal-box matchmaking-modal-card">
+      <div class="radar-box">
+        <div class="radar-pulse"></div>
+        <div class="radar-pulse delay"></div>
+        <div class="radar-center-icon">♟️</div>
+      </div>
+      <h2>Finding Opponent...</h2>
+      <div id="matchmakingTimeBadge" class="matchmaking-time-badge">5 min Blitz • Ranked</div>
+      <div class="search-timer-text">Elapsed: <span id="matchmakingSearchTimer">00:00</span></div>
+      <p style="font-size: 0.8rem; color: #888; margin: 8px 0 16px;">Searching for live players with the same time control</p>
+      <button onclick="cancelMatchmaking()" class="btn-action btn-secondary">Cancel Search</button>
+    </div>
+  </div>
+
   <!-- Incoming Challenge Modal -->
   <div id="incomingChallengeModal" class="modal-overlay hidden">
     <div class="modal-box">
@@ -396,13 +436,14 @@
     </div>
   </div>
 
-  <!-- Bot Elo & Color Selection Modal -->
+  <!-- Bot Elo, Time & Color Selection Modal -->
   <div id="ratingModal" class="modal-overlay hidden">
     <div class="modal-box">
       <h2>Play vs Stockfish Bot</h2>
-      <p>Select AI Difficulty & Piece Color</p>
+      <p>Select AI Difficulty, Time Control & Side</p>
       
       <!-- Elo Selection -->
+      <div style="font-size: 0.8rem; margin-bottom: 6px; color: var(--text-secondary); text-align: left;">AI Difficulty (ELO):</div>
       <div class="rating-grid">
         <button class="rating-btn" data-rating="800">Beginner (800)</button>
         <button class="rating-btn" data-rating="1200">Intermediate (1200)</button>
@@ -410,9 +451,21 @@
         <button class="rating-btn active" data-rating="2100">Master (2100)</button>
       </div>
 
+      <!-- Time Control for Bot -->
+      <div style="margin-bottom: 14px;">
+        <div style="font-size: 0.8rem; margin-bottom: 6px; color: var(--text-secondary); text-align: left;">Clock Time:</div>
+        <div class="bot-time-grid">
+          <button type="button" class="bot-time-btn" data-time="0" onclick="setBotTime(0)">∞ Unlimited</button>
+          <button type="button" class="bot-time-btn" data-time="60" onclick="setBotTime(60)">1 min</button>
+          <button type="button" class="bot-time-btn" data-time="180" onclick="setBotTime(180)">3 min</button>
+          <button type="button" class="bot-time-btn active" data-time="300" onclick="setBotTime(300)">5 min</button>
+          <button type="button" class="bot-time-btn" data-time="600" onclick="setBotTime(600)">10 min</button>
+        </div>
+      </div>
+
       <!-- Color Choice -->
       <div style="margin-bottom: 16px;">
-        <div style="font-size: 0.8rem; margin-bottom: 8px; color: var(--text-secondary);">Choose Your Side:</div>
+        <div style="font-size: 0.8rem; margin-bottom: 6px; color: var(--text-secondary); text-align: left;">Choose Your Side:</div>
         <div class="color-choice-row">
           <button onclick="setChosenColor('white')" class="color-choice-btn" data-color="white" style="background: #fff; color: #222; border-color: var(--green-primary);">White</button>
           <button onclick="setChosenColor('random')" class="color-choice-btn" data-color="random" style="background: #555; color: #fff;">Random</button>
@@ -421,16 +474,26 @@
       </div>
 
       <div class="modal-actions">
+        <button onclick="startSelectedBotGame()" class="btn-action">Start Match</button>
         <button onclick="closeModal()" class="btn-action btn-secondary">Cancel</button>
       </div>
     </div>
   </div>
 
-  <!-- Game Over Modal Popup -->
+  <!-- Game Over Modal Popup with ELO Results -->
   <div id="gameOverModal" class="modal-overlay hidden">
     <div class="modal-box">
       <h2 id="gameOverTitle" style="color: var(--green-primary);">Game Over</h2>
       <p id="gameOverMessage"></p>
+      
+      <!-- ELO Change Badge Box -->
+      <div id="gameOverEloBox" class="elo-result-box hidden">
+        <div class="elo-pill-container">
+          <span id="gameOverEloChange" class="elo-change-pill">+16</span>
+          <span id="gameOverEloNew" class="elo-new-text">Rating: 1216</span>
+        </div>
+      </div>
+
       <div class="modal-actions">
         <button onclick="playAgain()" class="btn-action">Play Again</button>
         <button onclick="goHome()" class="btn-action btn-secondary">Main Menu</button>
