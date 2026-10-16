@@ -23,6 +23,20 @@ let lastPlayerMoveTime = 0;
 let gameMode = 'bot'; // 'bot' or 'friend'
 let myRoomId = null;
 
+// Time Controls & Clocks State
+let selectedOnlineTimeControl = 300; // 5 min default
+let selectedBotTimeControl = 300;    // 5 min default
+let gameTimeControl = 300;
+let whiteTimeRemaining = 300;
+let blackTimeRemaining = 300;
+let gameClockInterval = null;
+let isRankedMatch = false;
+
+// Matchmaking State
+let isMatchSearching = false;
+let matchmakingSearchInterval = null;
+let matchmakingSearchSeconds = 0;
+
 // Challenge System State
 let outgoingChallengeId = null;
 let incomingChallengeData = null;
@@ -94,43 +108,81 @@ function setupUI() {
             document.querySelectorAll('.rating-btn').forEach(b => b.classList.remove('active'));
             this.classList.add('active');
             selectedBotRating = parseInt(this.getAttribute('data-rating')) || 1600;
-            gameMode = 'bot';
-            myRoomId = null;
-            
-            if (chosenColorChoice === 'random') {
-                playerColor = Math.random() < 0.5 ? 'white' : 'black';
-            } else {
-                playerColor = chosenColorChoice;
-            }
-
-            let modal = document.getElementById('ratingModal');
-            if (modal) modal.classList.add('hidden');
-
-            let lobbyEl = document.getElementById('lobby-section');
-            if (lobbyEl) lobbyEl.classList.add('hidden');
-
-            let gameContainer = document.getElementById('game-container');
-            if (gameContainer) gameContainer.classList.remove('hidden');
-            
-            let botBadge = document.getElementById('botRatingBadge');
-            if (botBadge) botBadge.innerText = `Elo ${selectedBotRating}`;
-
-            let oppName = document.getElementById('opponentNameText');
-            if (oppName) oppName.innerText = `Stockfish Bot (${selectedBotRating})`;
-
-            let oppAvatar = document.getElementById('hud-opponent-avatar');
-            if (oppAvatar) oppAvatar.src = "https://api.dicebear.com/7.x/bottts/svg?seed=Bot";
-
-            // Enable Hint & Undo in bot mode
-            const hintBtn = document.getElementById('btn-hint');
-            const undoBtn = document.getElementById('btn-undo');
-            if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
-            if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
-
-            startGame();
         };
     });
 }
+
+window.selectOnlineTime = function(seconds) {
+    selectedOnlineTimeControl = parseInt(seconds, 10) || 300;
+    document.querySelectorAll('.time-chip').forEach(chip => {
+        const t = parseInt(chip.getAttribute('data-time'), 10);
+        chip.classList.toggle('active', t === selectedOnlineTimeControl);
+    });
+};
+
+window.setBotTime = function(seconds) {
+    selectedBotTimeControl = parseInt(seconds, 10);
+    document.querySelectorAll('.bot-time-btn').forEach(btn => {
+        const t = parseInt(btn.getAttribute('data-time'), 10);
+        btn.classList.toggle('active', t === selectedBotTimeControl);
+    });
+};
+
+window.startOnlineMatchmaking = function() {
+    if (!window.currentUser || !window.currentUser.username) {
+        alert("Please complete your profile or log in first!");
+        return;
+    }
+    if (!socket || !socket.connected) {
+        alert("Connecting to game server... please check your internet connection.");
+        return;
+    }
+
+    const tcMap = {
+        60: '1 min Bullet • Ranked',
+        180: '3 min Blitz • Ranked',
+        300: '5 min Blitz • Ranked',
+        600: '10 min Rapid • Ranked'
+    };
+
+    const badgeEl = document.getElementById('matchmakingTimeBadge');
+    if (badgeEl) badgeEl.innerText = tcMap[selectedOnlineTimeControl] || `${Math.floor(selectedOnlineTimeControl/60)} min • Ranked`;
+
+    const timerEl = document.getElementById('matchmakingSearchTimer');
+    if (timerEl) timerEl.innerText = '00:00';
+
+    matchmakingSearchSeconds = 0;
+    if (matchmakingSearchInterval) clearInterval(matchmakingSearchInterval);
+    matchmakingSearchInterval = setInterval(() => {
+        matchmakingSearchSeconds++;
+        const m = Math.floor(matchmakingSearchSeconds / 60);
+        const s = matchmakingSearchSeconds % 60;
+        if (timerEl) timerEl.innerText = `${m < 10 ? '0' : ''}${m}:${s < 10 ? '0' : ''}${s}`;
+    }, 1000);
+
+    const modal = document.getElementById('matchmakingModal');
+    if (modal) modal.classList.remove('hidden');
+
+    isMatchSearching = true;
+    socket.emit('find-match', { 
+        timeControl: selectedOnlineTimeControl,
+        userData: window.currentUser 
+    });
+};
+
+window.cancelMatchmaking = function() {
+    isMatchSearching = false;
+    if (matchmakingSearchInterval) {
+        clearInterval(matchmakingSearchInterval);
+        matchmakingSearchInterval = null;
+    }
+    const modal = document.getElementById('matchmakingModal');
+    if (modal) modal.classList.add('hidden');
+
+    if (socket) {
+        socket.emit('cancel-matchmaking');
+    }
+};
 
 window.setChosenColor = function(color) {
     chosenColorChoice = color;
@@ -147,11 +199,16 @@ window.closeModal = function() {
 window.playAgain = function() {
     let goModal = document.getElementById('gameOverModal');
     if (goModal) goModal.classList.add('hidden');
-    startGame();
+    if (gameMode === 'bot') {
+        startSelectedBotGame();
+    } else {
+        goHome();
+    }
 };
 
 window.goHome = function() {
     gameActive = false;
+    stopClockTimer();
     if (gameMode === 'friend' && socket && myRoomId) {
         socket.emit('leave-game', { roomId: myRoomId });
         myRoomId = null;
@@ -184,6 +241,148 @@ window.startBotGame = function() {
     }
 };
 
+window.startSelectedBotGame = function() {
+    let modal = document.getElementById('ratingModal');
+    if (modal) modal.classList.add('hidden');
+
+    gameMode = 'bot';
+    isRankedMatch = false;
+    myRoomId = null;
+    gameTimeControl = selectedBotTimeControl;
+    whiteTimeRemaining = gameTimeControl;
+    blackTimeRemaining = gameTimeControl;
+
+    if (chosenColorChoice === 'random') {
+        playerColor = Math.random() < 0.5 ? 'white' : 'black';
+    } else {
+        playerColor = chosenColorChoice;
+    }
+
+    let lobbyEl = document.getElementById('lobby-section');
+    if (lobbyEl) lobbyEl.classList.add('hidden');
+
+    let gameContainer = document.getElementById('game-container');
+    if (gameContainer) gameContainer.classList.remove('hidden');
+
+    let botBadge = document.getElementById('botRatingBadge');
+    if (botBadge) botBadge.innerText = `Elo ${selectedBotRating}`;
+
+    let oppName = document.getElementById('opponentNameText');
+    if (oppName) oppName.innerText = `Stockfish Bot (${selectedBotRating})`;
+
+    let oppAvatar = document.getElementById('hud-opponent-avatar');
+    if (oppAvatar) oppAvatar.src = "https://api.dicebear.com/7.x/bottts/svg?seed=Bot";
+
+    let userRatingBadge = document.getElementById('userRatingBadge');
+    if (userRatingBadge && window.currentUser) {
+        userRatingBadge.innerText = `Elo ${window.currentUser.rating || 1200}`;
+    }
+
+    // Enable Hint & Undo in bot mode
+    const hintBtn = document.getElementById('btn-hint');
+    const undoBtn = document.getElementById('btn-undo');
+    if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
+    if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
+
+    startGame();
+};
+
+function formatClockTime(sec) {
+    if (gameTimeControl === 0) return '∞';
+    sec = Math.max(0, Math.floor(sec));
+    const mins = Math.floor(sec / 60);
+    const secs = sec % 60;
+    return `${mins < 10 ? '0' : ''}${mins}:${secs < 10 ? '0' : ''}${secs}`;
+}
+
+function updateClocksDisplay() {
+    const oppClockEl = document.getElementById('opponent-clock');
+    const userClockEl = document.getElementById('user-clock');
+    if (!oppClockEl || !userClockEl) return;
+
+    if (gameTimeControl === 0) {
+        oppClockEl.innerText = '∞';
+        userClockEl.innerText = '∞';
+        oppClockEl.className = 'chess-clock';
+        userClockEl.className = 'chess-clock';
+        return;
+    }
+
+    const whiteStr = formatClockTime(whiteTimeRemaining);
+    const blackStr = formatClockTime(blackTimeRemaining);
+
+    if (playerColor === 'white') {
+        userClockEl.innerText = whiteStr;
+        oppClockEl.innerText = blackStr;
+
+        userClockEl.classList.toggle('active', turn === 'white' && gameActive);
+        oppClockEl.classList.toggle('active', turn === 'black' && gameActive);
+
+        userClockEl.classList.toggle('low-time', whiteTimeRemaining < 20 && whiteTimeRemaining > 0);
+        oppClockEl.classList.toggle('low-time', blackTimeRemaining < 20 && blackTimeRemaining > 0);
+    } else {
+        userClockEl.innerText = blackStr;
+        oppClockEl.innerText = whiteStr;
+
+        userClockEl.classList.toggle('active', turn === 'black' && gameActive);
+        oppClockEl.classList.toggle('active', turn === 'white' && gameActive);
+
+        userClockEl.classList.toggle('low-time', blackTimeRemaining < 20 && blackTimeRemaining > 0);
+        oppClockEl.classList.toggle('low-time', whiteTimeRemaining < 20 && whiteTimeRemaining > 0);
+    }
+}
+
+function startClockTimer() {
+    stopClockTimer();
+    if (gameTimeControl === 0) {
+        updateClocksDisplay();
+        return;
+    }
+
+    updateClocksDisplay();
+    gameClockInterval = setInterval(() => {
+        if (!gameActive) {
+            stopClockTimer();
+            return;
+        }
+
+        if (turn === 'white') {
+            whiteTimeRemaining = Math.max(0, whiteTimeRemaining - 1);
+        } else {
+            blackTimeRemaining = Math.max(0, blackTimeRemaining - 1);
+        }
+
+        updateClocksDisplay();
+
+        if (whiteTimeRemaining <= 0 || blackTimeRemaining <= 0) {
+            stopClockTimer();
+            handleTimeoutFlagFall(whiteTimeRemaining <= 0 ? 'white' : 'black');
+        }
+    }, 1000);
+}
+
+function stopClockTimer() {
+    if (gameClockInterval) {
+        clearInterval(gameClockInterval);
+        gameClockInterval = null;
+    }
+}
+
+function handleTimeoutFlagFall(timedOutColor) {
+    if (!gameActive) return;
+    gameActive = false;
+
+    if (gameMode === 'friend' && socket && myRoomId) {
+        socket.emit('claim-timeout', { roomId: myRoomId, timedOutColor });
+    } else if (gameMode === 'bot') {
+        if (timedOutColor === playerColor) {
+            showGameOverModal("Time Out!", "You ran out of time! Stockfish Bot wins on time.");
+        } else {
+            showGameOverModal("Time Out!", "Stockfish Bot ran out of time! You win on time! 🏆");
+        }
+    }
+}
+
 window.backToLobby = function() {
     if (gameActive && gameMode === 'friend') {
         if (!confirm("Are you sure you want to leave this live match and return to the lobby?")) {
@@ -215,6 +414,7 @@ function startGame() {
     gameActive = true;
     updateMoveHistoryDisplay();
     renderBoard();
+    startClockTimer();
 
     if (gameMode === 'bot' && playerColor === 'black') {
         setTimeout(triggerBotMove, 400);
@@ -469,6 +669,7 @@ function executeMoveLogic(sr, sc, tr, tc) {
     if (piece === 'p' && tr === 7) board[tr][tc] = 'q';
 
     turn = turn === 'white' ? 'black' : 'white';
+    updateClocksDisplay();
 }
 
 function updateMoveHistoryDisplay() {
@@ -518,23 +719,48 @@ window.resignGame = function() {
     if (!gameActive) return;
     if (confirm("Are you sure you want to resign this match?")) {
         gameActive = false;
+        stopClockTimer();
         if (gameMode === 'friend' && socket && myRoomId) {
             socket.emit('resign-game', { roomId: myRoomId });
+        } else {
+            showGameOverModal("Resignation", `You resigned. Stockfish AI wins the match!`);
         }
-        showGameOverModal("Resignation", `You resigned. Opponent wins the match!`);
     }
 };
 
-function showGameOverModal(title, message) {
+function showGameOverModal(title, message, eloData = null) {
     let titleEl = document.getElementById('gameOverTitle');
     let msgEl = document.getElementById('gameOverMessage');
     let modalEl = document.getElementById('gameOverModal');
+    let eloBoxEl = document.getElementById('gameOverEloBox');
+    let eloChangeEl = document.getElementById('gameOverEloChange');
+    let eloNewEl = document.getElementById('gameOverEloNew');
+
     if (titleEl) titleEl.innerText = title;
     if (msgEl) msgEl.innerText = message;
+
+    if (eloBoxEl) {
+        if (eloData && eloData.eloChange !== undefined && isRankedMatch) {
+            eloBoxEl.classList.remove('hidden');
+            const change = eloData.eloChange;
+            if (change > 0) {
+                eloChangeEl.className = 'elo-change-pill positive';
+                eloChangeEl.innerText = `+${change}`;
+            } else if (change < 0) {
+                eloChangeEl.className = 'elo-change-pill negative';
+                eloChangeEl.innerText = `${change}`;
+            } else {
+                eloChangeEl.className = 'elo-change-pill neutral';
+                eloChangeEl.innerText = `0`;
+            }
+            if (eloNewEl) eloNewEl.innerText = `Rating: ${eloData.newRating}`;
+        } else {
+            eloBoxEl.classList.add('hidden');
+        }
+    }
+
     if (modalEl) {
         modalEl.classList.remove('hidden');
-    } else {
-        alert(`${title}: ${message}`);
     }
 }
 
@@ -629,13 +855,23 @@ function executeEngineMove(bestMoveStr) {
 function checkGameEndConditions() {
     if (!hasAnyLegalMoves(turn)) {
         gameActive = false;
+        stopClockTimer();
         let inCheck = isKingPosAttacked(board, turn, turn === 'white' ? 'black' : 'white');
         setTimeout(() => {
             if (inCheck) {
-                let winner = turn === 'white' ? 'Black' : 'White';
-                showGameOverModal("Checkmate!", `${winner} wins by checkmate.`);
+                let winner = turn === 'white' ? 'black' : 'white';
+                if (gameMode === 'friend' && socket && myRoomId) {
+                    socket.emit('claim-checkmate', { roomId: myRoomId, winnerColor: winner });
+                } else {
+                    let winName = winner === 'white' ? 'White' : 'Black';
+                    showGameOverModal("Checkmate!", `${winName} wins by checkmate.`);
+                }
             } else {
-                showGameOverModal("Stalemate!", `Game drawn by stalemate.`);
+                if (gameMode === 'friend' && socket && myRoomId) {
+                    socket.emit('claim-draw', { roomId: myRoomId, reason: 'stalemate' });
+                } else {
+                    showGameOverModal("Stalemate!", `Game drawn by stalemate.`);
+                }
             }
         }, 150);
     }
@@ -1000,23 +1236,6 @@ window.declineIncomingChallenge = function() {
     incomingChallengeData = null;
 };
 
-// Private Room by Code (Fallback)
-window.createPrivateGame = function() {
-    if (!socket) return alert('Server Connection Lost! Run node server.js');
-    gameMode = 'friend';
-    socket.emit('create-room');
-};
-
-window.joinPrivateGame = function() {
-    if (!socket) return alert('Server Connection Lost! Run node server.js');
-    let codeInput = document.getElementById('roomCodeInput');
-    let code = codeInput ? codeInput.value.trim().toUpperCase() : '';
-    if (!code) return alert('Please enter a room code!');
-    
-    gameMode = 'friend';
-    socket.emit('join-room', code);
-};
-
 // Socket.io Event Listeners
 if (socket) {
     socket.on('connect', () => {
@@ -1033,6 +1252,21 @@ if (socket) {
 
     socket.on('search-results', (players) => {
         renderOnlinePlayers(players);
+    });
+
+    // Matchmaking events
+    socket.on('match-searching', () => {
+        const modal = document.getElementById('matchmakingModal');
+        if (modal) modal.classList.remove('hidden');
+    });
+
+    socket.on('match-cancelled', () => {
+        window.cancelMatchmaking();
+    });
+
+    socket.on('match-error', (msg) => {
+        window.cancelMatchmaking();
+        alert(msg);
     });
 
     // Challenge sent confirmation
@@ -1109,16 +1343,9 @@ if (socket) {
         alert(msg);
     });
 
-    // Room created by code
-    socket.on('room-created', (data) => {
-        playerColor = data.color;
-        myRoomId = data.roomId;
-        let statusText = document.getElementById('roomStatusText');
-        if (statusText) statusText.innerText = `Room Code: ${myRoomId} (Share this with friend)`;
-    });
-
-    // Game Start (Both from Challenge & Room Code)
+    // Game Start (Both from Matchmaking & Direct Challenge)
     socket.on('game-start', (data) => {
+        window.cancelMatchmaking();
         if (challengeCountdownTimer) clearInterval(challengeCountdownTimer);
         const inModal = document.getElementById('incomingChallengeModal');
         if (inModal) inModal.classList.add('hidden');
@@ -1128,8 +1355,12 @@ if (socket) {
         myRoomId = data.roomId;
         gameMode = 'friend';
         playerColor = data.color;
+        isRankedMatch = !!data.isRanked;
+        gameTimeControl = data.timeControl || 300;
+        whiteTimeRemaining = data.whiteTime !== undefined ? data.whiteTime : gameTimeControl;
+        blackTimeRemaining = data.blackTime !== undefined ? data.blackTime : gameTimeControl;
         
-        const opp = data.opponent || { name: 'Friend (Online)', avatar: '', rating: 1200 };
+        const opp = data.opponent || { name: 'Player (Online)', avatar: '', rating: 1200 };
         
         let oppName = document.getElementById('opponentNameText');
         if (oppName) {
@@ -1153,6 +1384,11 @@ if (socket) {
         let oppBadge = document.getElementById('botRatingBadge');
         if (oppBadge) oppBadge.innerText = opp.rating ? `Elo ${opp.rating}` : 'Online';
 
+        let userRatingBadge = document.getElementById('userRatingBadge');
+        if (userRatingBadge && window.currentUser) {
+            userRatingBadge.innerText = `Elo ${window.currentUser.rating || 1200}`;
+        }
+
         // Disable Hint & Undo in multiplayer mode
         const hintBtn = document.getElementById('btn-hint');
         const undoBtn = document.getElementById('btn-undo');
@@ -1171,25 +1407,83 @@ if (socket) {
 
     // Opponent made a move
     socket.on('opp-move', (moveData) => {
-        animateAndMakeMove(moveData.sr, moveData.sc, moveData.tr, moveData.tc, function() {
+        if (moveData.whiteTime !== undefined) whiteTimeRemaining = moveData.whiteTime;
+        if (moveData.blackTime !== undefined) blackTimeRemaining = moveData.blackTime;
+        updateClocksDisplay();
+
+        const m = moveData.move || moveData;
+        animateAndMakeMove(m.sr, m.sc, m.tr, m.tc, function() {
             checkGameEndConditions();
         }, false);
+    });
+
+    // Clock synchronization from server
+    socket.on('clock-sync', (data) => {
+        if (data.whiteTime !== undefined) whiteTimeRemaining = data.whiteTime;
+        if (data.blackTime !== undefined) blackTimeRemaining = data.blackTime;
+        updateClocksDisplay();
+    });
+
+    // Official game result with ELO updates
+    socket.on('game-over-result', (data) => {
+        gameActive = false;
+        stopClockTimer();
+
+        let title = "Game Over";
+        let message = "";
+
+        if (data.isWinner) {
+            title = "Victory! 🏆";
+            if (data.reason === 'checkmate') message = "You won by checkmate!";
+            else if (data.reason === 'timeout') message = "Opponent ran out of time! You won on time!";
+            else if (data.reason === 'resignation') message = "Opponent resigned! You won the match!";
+            else if (data.reason === 'abandonment' || data.reason === 'disconnect') message = "Opponent disconnected. You won!";
+            else message = "You won the match!";
+        } else if (data.isDraw) {
+            title = "Draw 🤝";
+            message = `Game drawn by ${data.reason || 'agreement'}.`;
+        } else {
+            title = "Defeat";
+            if (data.reason === 'checkmate') message = "You were checkmated.";
+            else if (data.reason === 'timeout') message = "You ran out of time.";
+            else if (data.reason === 'resignation') message = "You resigned.";
+            else message = "Opponent won the match.";
+        }
+
+        // Update local rating if ranked
+        if (data.newRating && window.currentUser) {
+            window.currentUser.rating = data.newRating;
+            localStorage.setItem('chessUser', JSON.stringify(window.currentUser));
+
+            const nameEl = document.getElementById('user-display-name');
+            if (nameEl) {
+                const flag = window.currentUser.countryFlag ? `${window.currentUser.countryFlag} ` : '';
+                nameEl.innerHTML = `${flag}@${window.currentUser.username || window.currentUser.name} <span style="font-size:0.75rem; color:#81b64c; background:rgba(129,182,76,0.15); padding:2px 6px; border-radius:4px; margin-left:4px;">${data.newRating}</span>`;
+            }
+            const userRatingBadge = document.getElementById('userRatingBadge');
+            if (userRatingBadge) userRatingBadge.innerText = `Elo ${data.newRating}`;
+        }
+
+        showGameOverModal(title, message, data);
     });
 
     // Opponent resigned
     socket.on('opponent-resigned', () => {
         gameActive = false;
+        stopClockTimer();
         showGameOverModal("Victory!", "Your opponent has resigned. You won the match! 🏆");
     });
 
     // Opponent disconnected or left
     socket.on('opponent-disconnected', () => {
         gameActive = false;
+        stopClockTimer();
         showGameOverModal("Match Concluded", "Your opponent disconnected from the game.");
     });
 
     socket.on('opponent-left', () => {
         gameActive = false;
+        stopClockTimer();
         showGameOverModal("Match Concluded", "Your opponent returned to the lobby.");
     });
 
