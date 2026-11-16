@@ -43,6 +43,18 @@ let incomingChallengeData = null;
 let challengeCountdownTimer = null;
 let challengeSecondsLeft = 30;
 
+// Stockfish Analysis & Move Coach State
+let analysisWorker = null;
+let currentEvalState = null;
+let gameMovesRecord = [];
+let currentLiveBlunderData = null;
+let activeSquareBadges = {};
+let analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+let postGameReviewIndex = 0;
+let postGameAnalysisData = null;
+let isSoundEnabled = true;
+const evalCache = new Map();
+
 function escapeHtml(str) {
     if (!str) return '';
     return String(str)
@@ -54,6 +66,7 @@ function escapeHtml(str) {
 }
 
 function initStockfish() {
+    initAnalysisEngine();
     try {
         stockfish = new Worker('stockfish.js'); 
         
@@ -126,6 +139,63 @@ window.setBotTime = function(seconds) {
         const t = parseInt(btn.getAttribute('data-time'), 10);
         btn.classList.toggle('active', t === selectedBotTimeControl);
     });
+};
+
+window.toggleAudio = function() {
+    isSoundEnabled = !isSoundEnabled;
+    let btn = document.getElementById('btn-sound-toggle');
+    if (btn) {
+        btn.innerText = isSoundEnabled ? '🔊' : '🔇';
+        btn.title = isSoundEnabled ? 'Sound Enabled' : 'Sound Muted';
+    }
+};
+
+window.setQuickBotRating = function(rating, btn) {
+    selectedBotRating = parseInt(rating, 10) || 1200;
+    document.querySelectorAll('.bot-diff-chip').forEach(c => c.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    document.querySelectorAll('.rating-btn').forEach(b => {
+        let r = parseInt(b.getAttribute('data-rating'), 10);
+        b.classList.toggle('active', r === selectedBotRating);
+    });
+};
+
+window.startOfflineGame = function() {
+    gameMode = 'offline';
+    isRankedMatch = false;
+    myRoomId = null;
+    playerColor = 'white';
+    gameTimeControl = 0; // Unlimited time for local 2-player pass & play
+    whiteTimeRemaining = 0;
+    blackTimeRemaining = 0;
+
+    let lobbyEl = document.getElementById('lobby-section');
+    if (lobbyEl) lobbyEl.classList.add('hidden');
+
+    let gameContainer = document.getElementById('game-container');
+    if (gameContainer) gameContainer.classList.remove('hidden');
+
+    let botBadge = document.getElementById('botRatingBadge');
+    if (botBadge) botBadge.innerText = 'Offline 2P';
+
+    let oppName = document.getElementById('opponentNameText');
+    if (oppName) oppName.innerText = 'Player 2 (Black - Local)';
+
+    let oppAvatar = document.getElementById('hud-opponent-avatar');
+    if (oppAvatar) oppAvatar.src = 'https://api.dicebear.com/7.x/bottts/svg?seed=Player2';
+
+    let hudName = document.getElementById('hud-player-name');
+    if (hudName) {
+        hudName.innerText = (window.currentUser ? `@${window.currentUser.username} (White)` : 'Player 1 (White)');
+    }
+
+    // Enable hint & undo
+    const hintBtn = document.getElementById('btn-hint');
+    const undoBtn = document.getElementById('btn-undo');
+    if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
+    if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
+
+    startGame();
 };
 
 window.startOnlineMatchmaking = function() {
@@ -412,6 +482,32 @@ function startGame() {
     enPassantSquare = null;
     hintSquare = null;
     gameActive = true;
+    gameMovesRecord = [];
+    activeSquareBadges = {};
+    analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+    currentLiveBlunderData = null;
+
+    let liveBox = document.getElementById('liveAnalysisBox');
+    let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
+    if (arenaAnalyseBtn) arenaAnalyseBtn.classList.add('hidden');
+
+    if (gameMode === 'bot' || gameMode === 'offline') {
+        if (liveBox) {
+            liveBox.classList.remove('hidden');
+            let badge = document.getElementById('liveMoveBadge');
+            let text = document.getElementById('liveFeedbackText');
+            let evalB = document.getElementById('liveEvalBadge');
+            let blunderAct = document.getElementById('liveBlunderAction');
+            if (badge) { badge.className = 'classification-pill waiting'; badge.innerText = 'Waiting for move...'; }
+            if (text) text.innerText = 'Play a move to see live Stockfish analysis.';
+            if (evalB) evalB.innerText = '0.0';
+            if (blunderAct) blunderAct.classList.add('hidden');
+        }
+    } else {
+        // Online match: hide live coach during match (fair play)
+        if (liveBox) liveBox.classList.add('hidden');
+    }
+
     updateMoveHistoryDisplay();
     renderBoard();
     startClockTimer();
@@ -422,6 +518,7 @@ function startGame() {
 }
 
 function playSound(type) {
+    if (!isSoundEnabled) return;
     try {
         let ctx = new (window.AudioContext || window.webkitAudioContext)();
         let osc = ctx.createOscillator();
@@ -485,11 +582,35 @@ function renderBoard() {
                 square.classList.add('hint');
             }
 
+            // Analysis Board Highlights
+            if (analysisHighlights.blunder && analysisHighlights.blunder.row === actualR && analysisHighlights.blunder.col === actualC) {
+                square.classList.add('highlight-blunder');
+            }
+            if (analysisHighlights.inaccuracy && analysisHighlights.inaccuracy.row === actualR && analysisHighlights.inaccuracy.col === actualC) {
+                square.classList.add('highlight-inaccuracy');
+            }
+            if (analysisHighlights.punish && analysisHighlights.punish.row === actualR && analysisHighlights.punish.col === actualC) {
+                square.classList.add('highlight-punish');
+            }
+            if (analysisHighlights.best && analysisHighlights.best.row === actualR && analysisHighlights.best.col === actualC) {
+                square.classList.add('highlight-best');
+            }
+
             if (piece) {
                 let img = document.createElement('img');
                 img.className = 'piece';
                 img.src = getPieceImage(piece);
                 square.appendChild(img);
+            }
+
+            // Square Evaluation Badge (Brilliant, Great, Best, Inaccuracy, Mistake, Blunder)
+            let sqKey = `${actualR},${actualC}`;
+            if (activeSquareBadges[sqKey]) {
+                let bInfo = activeSquareBadges[sqKey];
+                let badge = document.createElement('div');
+                badge.className = `square-eval-badge ${bInfo.classification}`;
+                badge.innerText = bInfo.symbol;
+                square.appendChild(badge);
             }
 
             if (selectedSquare && selectedSquare.row === actualR && selectedSquare.col === actualC) {
@@ -521,7 +642,8 @@ function getPieceImage(piece) {
 }
 
 function handleSquareClick(r, c) {
-    if (!gameActive || isAnimating || turn !== playerColor) return;
+    if (!gameActive || isAnimating) return;
+    if (gameMode !== 'offline' && turn !== playerColor) return;
 
     let piece = board[r][c];
     let color = piece ? (piece === piece.toUpperCase() ? 'white' : 'black') : null;
@@ -551,7 +673,7 @@ function handleSquareClick(r, c) {
         }
     }
 
-    if (piece && color === playerColor) {
+    if (piece && (gameMode === 'offline' ? color === turn : color === playerColor)) {
         selectedSquare = { row: r, col: c };
         validMoves = getValidMoves(r, c);
         hintSquare = null;
@@ -632,8 +754,16 @@ function executeMoveLogic(sr, sc, tr, tc) {
     if (turn === playerColor) {
         lastPlayerMoveTime = Date.now();
     }
-    saveState();
+    let fenBefore = getFen();
+    let boardBefore = board.map(row => row.slice());
+    let moveTurn = turn;
+    let isPlayerMove = (turn === playerColor);
     let piece = board[sr][sc];
+    let targetPiece = board[tr][tc];
+    let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    let uci = `${fileChars[sc]}${8 - sr}${fileChars[tc]}${8 - tr}`;
+
+    saveState();
 
     if (piece && piece.toLowerCase() === 'k' && Math.abs(tc - sc) === 2) {
         if (tc === 6) {
@@ -670,6 +800,35 @@ function executeMoveLogic(sr, sc, tr, tc) {
 
     turn = turn === 'white' ? 'black' : 'white';
     updateClocksDisplay();
+
+    let fenAfter = getFen();
+    let boardAfter = board.map(row => row.slice());
+
+    let record = {
+        index: gameMovesRecord.length,
+        moveNumber: Math.floor(gameMovesRecord.length / 2) + 1,
+        turn: moveTurn,
+        isPlayerMove: isPlayerMove,
+        sr, sc, tr, tc,
+        piece: piece,
+        targetPiece: targetPiece,
+        uci: uci,
+        moveStr: `${fileChars[sc]}${8 - sr} → ${fileChars[tc]}${8 - tr}`,
+        fenBefore: fenBefore,
+        fenAfter: fenAfter,
+        boardBefore: boardBefore,
+        boardAfter: boardAfter,
+        analysis: null
+    };
+    gameMovesRecord.push(record);
+
+    // Reset temporary highlight indicators on new move
+    analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+
+    // Live Move Analysis for Offline & Bot Match
+    if ((gameMode === 'bot' && isPlayerMove) || gameMode === 'offline') {
+        analyzePlayerMoveLive(record);
+    }
 }
 
 function updateMoveHistoryDisplay() {
@@ -706,11 +865,19 @@ window.undoMove = function() {
             castlingRights = prevState.castlingRights;
             enPassantSquare = prevState.enPassantSquare;
             historyLog = historyLog.slice(0, prevState.historyLogLength);
+            gameMovesRecord.pop();
         }
     }
     selectedSquare = null;
     validMoves = [];
     hintSquare = null;
+    activeSquareBadges = {};
+    analysisHighlights = { blunder: null, punish: null, best: null };
+    currentLiveBlunderData = null;
+    let liveBlunderAct = document.getElementById('liveBlunderAction');
+    if (liveBlunderAct) liveBlunderAct.classList.add('hidden');
+    let liveBadge = document.getElementById('liveMoveBadge');
+    if (liveBadge) { liveBadge.className = 'classification-pill waiting'; liveBadge.innerText = 'Move undone'; }
     updateMoveHistoryDisplay();
     renderBoard();
 };
@@ -762,6 +929,10 @@ function showGameOverModal(title, message, eloData = null) {
     if (modalEl) {
         modalEl.classList.remove('hidden');
     }
+
+    // Show review button in arena sidebar once game ends
+    let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
+    if (arenaAnalyseBtn) arenaAnalyseBtn.classList.remove('hidden');
 }
 
 window.requestHint = function() {
@@ -1491,3 +1662,775 @@ if (socket) {
         alert(err);
     });
 }
+
+/* ========================================================
+   STOCKFISH MOVE ANALYSIS & COACH ENGINE
+   ======================================================== */
+
+function initAnalysisEngine() {
+    try {
+        analysisWorker = new Worker('stockfish.js');
+        analysisWorker.onmessage = function(event) {
+            let data = event.data;
+            if (typeof data === 'string') {
+                handleAnalysisEngineMessage(data);
+            }
+        };
+        analysisWorker.onerror = function(err) {
+            console.warn('Analysis Worker error:', err);
+        };
+        analysisWorker.postMessage('uci');
+        analysisWorker.postMessage('setoption name Skill Level value 20');
+        analysisWorker.postMessage('isready');
+    } catch(e) {
+        console.warn('Analysis Worker failed to init:', e);
+        analysisWorker = null;
+    }
+}
+
+function handleAnalysisEngineMessage(msg) {
+    if (!currentEvalState) return;
+
+    if (msg.includes('info') && (msg.includes('score cp') || msg.includes('score mate'))) {
+        let cpMatch = msg.match(/score cp (-?\d+)/);
+        if (cpMatch) {
+            currentEvalState.scoreCp = parseInt(cpMatch[1], 10);
+            currentEvalState.mate = null;
+        }
+        let mateMatch = msg.match(/score mate (-?\d+)/);
+        if (mateMatch) {
+            currentEvalState.mate = parseInt(mateMatch[1], 10);
+        }
+        let depthMatch = msg.match(/depth (\d+)/);
+        if (depthMatch) {
+            currentEvalState.depth = parseInt(depthMatch[1], 10);
+        }
+        let pvMatch = msg.match(/ pv (.+)/);
+        if (pvMatch) {
+            currentEvalState.pvMoves = pvMatch[1].trim().split(/\s+/);
+        }
+    }
+
+    if (msg.includes('bestmove')) {
+        let bmMatch = msg.match(/bestmove\s+(\S+)/);
+        if (bmMatch) {
+            currentEvalState.bestMove = bmMatch[1];
+        }
+        const res = { ...currentEvalState };
+        const resolveFn = currentEvalState.resolve;
+        currentEvalState = null;
+        if (resolveFn) resolveFn(res);
+    }
+}
+
+function evaluatePosition(fen, movetime = 300) {
+    return new Promise((resolve) => {
+        if (!analysisWorker) {
+            return resolve({
+                bestMove: null,
+                scoreCp: 0,
+                mate: null,
+                pvMoves: [],
+                depth: 0
+            });
+        }
+
+        let isResolved = false;
+        let timer = setTimeout(() => {
+            if (!isResolved && currentEvalState && currentEvalState.resolve === safeResolve) {
+                const res = { ...currentEvalState };
+                currentEvalState = null;
+                isResolved = true;
+                resolve(res);
+            }
+        }, movetime + 600);
+
+        function safeResolve(val) {
+            if (isResolved) return;
+            isResolved = true;
+            clearTimeout(timer);
+            resolve(val);
+        }
+
+        currentEvalState = {
+            resolve: safeResolve,
+            scoreCp: 0,
+            mate: null,
+            bestMove: null,
+            pvMoves: [],
+            depth: 0
+        };
+
+        analysisWorker.postMessage('stop');
+        analysisWorker.postMessage('position fen ' + fen);
+        analysisWorker.postMessage('go movetime ' + movetime);
+    });
+}
+
+async function evaluatePositionCached(fen, movetime = 300) {
+    if (!fen) return { bestMove: null, scoreCp: 0, mate: null, pvMoves: [], depth: 0 };
+    let fenKey = fen.split(' ').slice(0, 4).join(' ');
+    if (evalCache.has(fenKey)) {
+        return evalCache.get(fenKey);
+    }
+    const res = await evaluatePosition(fen, movetime);
+    evalCache.set(fenKey, res);
+    return res;
+}
+
+function getPieceName(pieceChar) {
+    if (!pieceChar) return 'Piece';
+    const names = {
+        'p': 'Pawn', 'n': 'Knight', 'b': 'Bishop', 'r': 'Rook', 'q': 'Queen', 'k': 'King',
+        'P': 'Pawn', 'N': 'Knight', 'B': 'Bishop', 'R': 'Rook', 'Q': 'Queen', 'K': 'King'
+    };
+    return names[pieceChar] || 'Piece';
+}
+
+function getHindiPieceName(pieceChar) {
+    if (!pieceChar) return 'Mohra';
+    const names = {
+        'p': 'Pyada (Pawn)', 'n': 'Ghoda (Knight)', 'b': 'Oont (Bishop)', 
+        'r': 'Haathi (Rook)', 'q': 'Wazir (Queen)', 'k': 'Raja (King)',
+        'P': 'Pyada (Pawn)', 'N': 'Ghoda (Knight)', 'B': 'Oont (Bishop)', 
+        'R': 'Haathi (Rook)', 'Q': 'Wazir (Queen)', 'K': 'Raja (King)'
+    };
+    return names[pieceChar] || 'Mohra';
+}
+
+function uciToSanReadable(uci, boardState) {
+    if (!uci || uci.length < 4) return uci || '';
+    let sc = uci.charCodeAt(0) - 97;
+    let sr = 8 - parseInt(uci[1], 10);
+    let tc = uci.charCodeAt(2) - 97;
+    let tr = 8 - parseInt(uci[3], 10);
+    let promo = uci.length > 4 ? uci[4].toUpperCase() : '';
+
+    if (sr < 0 || sr > 7 || sc < 0 || sc > 7 || tr < 0 || tr > 7 || tc < 0 || tc > 7) {
+        return uci;
+    }
+
+    let piece = boardState ? boardState[sr][sc] : '';
+    let target = boardState ? boardState[tr][tc] : '';
+    let pUpper = piece ? piece.toUpperCase() : '';
+    let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+    // Castling
+    if (pUpper === 'K' && Math.abs(tc - sc) === 2) {
+        return tc === 6 ? 'O-O' : 'O-O-O';
+    }
+
+    let isCapture = !!target;
+    let piecePrefix = pUpper === 'P' ? '' : pUpper;
+    if (pUpper === 'P' && isCapture) {
+        piecePrefix = fileChars[sc];
+    }
+    let capStr = isCapture ? 'x' : '';
+    let dest = fileChars[tc] + (8 - tr);
+    let promoStr = promo ? `=${promo}` : '';
+
+    return `${piecePrefix}${capStr}${dest}${promoStr}`;
+}
+
+function isSacrificeMove(record, evalAfter) {
+    if (!record.piece) return false;
+    let p = record.piece.toUpperCase();
+    if (p === 'P' || p === 'K') return false;
+    const pieceVals = { 'Q': 9, 'R': 5, 'B': 3, 'N': 3 };
+    let movedVal = pieceVals[p] || 0;
+    let capturedVal = record.targetPiece ? (pieceVals[record.targetPiece.toUpperCase()] || 1) : 0;
+    if (capturedVal < movedVal && evalAfter && evalAfter.bestMove) {
+        let punishTo = evalAfter.bestMove.substring(2, 4);
+        let moveDest = record.uci.substring(2, 4);
+        return punishTo === moveDest;
+    }
+    return false;
+}
+
+function classifyMove(record, evalBefore, evalAfter) {
+    let scoreBefore = 0;
+    if (evalBefore.mate !== null) {
+        scoreBefore = evalBefore.mate > 0 ? 10000 : -10000;
+    } else {
+        scoreBefore = evalBefore.scoreCp || 0;
+    }
+
+    let scoreAfter = 0;
+    if (evalAfter.mate !== null) {
+        // In fenAfter, it is opponent's turn. If opponent mate > 0, player is losing!
+        scoreAfter = evalAfter.mate > 0 ? -10000 : 10000;
+    } else {
+        scoreAfter = -(evalAfter.scoreCp || 0);
+    }
+
+    let drop = scoreBefore - scoreAfter;
+    let isBest = (record.uci === evalBefore.bestMove) || (drop <= 15);
+    let isSacrifice = isSacrificeMove(record, evalAfter);
+
+    let classification = 'good';
+
+    if (isBest) {
+        if (isSacrifice && scoreAfter >= 150) {
+            classification = 'brilliant';
+        } else if (drop < -30 || (scoreBefore < -60 && scoreAfter > 40) || (evalAfter.mate !== null && evalAfter.mate < 0)) {
+            classification = 'great';
+        } else {
+            classification = 'best';
+        }
+    } else if (drop <= 45) {
+        classification = 'good';
+    } else if (drop <= 135) {
+        classification = 'inaccuracy';
+    } else if (drop <= 275) {
+        classification = 'mistake';
+    } else {
+        classification = 'blunder';
+    }
+
+    return {
+        classification,
+        drop,
+        scoreBefore,
+        scoreAfter,
+        bestMove: evalBefore.bestMove || record.uci,
+        punishMove: evalAfter.bestMove || '',
+        pvAfter: evalAfter.pvMoves || [],
+        mateAfter: evalAfter.mate
+    };
+}
+
+function getClassificationSymbol(classification) {
+    switch(classification) {
+        case 'brilliant': return '!!';
+        case 'great': return '!';
+        case 'best': return '★';
+        case 'good': return '✓';
+        case 'inaccuracy': return '?!';
+        case 'mistake': return '?';
+        case 'blunder': return '??';
+        default: return '';
+    }
+}
+
+async function analyzePlayerMoveLive(record) {
+    let box = document.getElementById('liveAnalysisBox');
+    let badge = document.getElementById('liveMoveBadge');
+    let textEl = document.getElementById('liveFeedbackText');
+    let blunderAct = document.getElementById('liveBlunderAction');
+
+    if (box) box.classList.remove('hidden');
+    if (badge) {
+        badge.className = 'classification-pill waiting';
+        badge.innerText = 'Analyzing...';
+    }
+    if (textEl) textEl.innerText = 'Stockfish coach is analyzing your move...';
+    if (blunderAct) blunderAct.classList.add('hidden');
+
+    const evalBefore = await evaluatePositionCached(record.fenBefore, 350);
+    const evalAfter = await evaluatePositionCached(record.fenAfter, 350);
+
+    const analysis = classifyMove(record, evalBefore, evalAfter);
+    record.analysis = analysis;
+
+    updateLiveAnalysisUI(record, analysis);
+
+    // Add badge on square
+    activeSquareBadges[`${record.tr},${record.tc}`] = {
+        classification: analysis.classification,
+        symbol: getClassificationSymbol(analysis.classification)
+    };
+    renderBoard();
+}
+
+function updateLiveAnalysisUI(record, analysis) {
+    let badge = document.getElementById('liveMoveBadge');
+    let textEl = document.getElementById('liveFeedbackText');
+    let blunderAct = document.getElementById('liveBlunderAction');
+    let whyBtn = document.getElementById('btnLiveWhyMove') || (blunderAct ? blunderAct.querySelector('button') : null);
+    let evalBadge = document.getElementById('liveEvalBadge');
+
+    let evalScoreStr = (analysis.scoreAfter >= 0 ? '+' : '') + (analysis.scoreAfter / 100).toFixed(1);
+    if (evalBadge) evalBadge.innerText = evalScoreStr;
+
+    let bestSan = uciToSanReadable(analysis.bestMove, record.boardBefore);
+    let c = analysis.classification;
+
+    if (badge) {
+        badge.className = `classification-pill ${c}`;
+        badge.innerText = `${getClassificationSymbol(c)} ${c.toUpperCase()}`;
+    }
+
+    currentLiveBlunderData = {
+        moveUci: record.uci,
+        bestMoveUci: analysis.bestMove,
+        punishMoveUci: analysis.punishMove,
+        boardBefore: record.boardBefore,
+        boardAfter: record.boardAfter,
+        classification: c,
+        drop: analysis.drop,
+        scoreBefore: analysis.scoreBefore,
+        scoreAfter: analysis.scoreAfter,
+        mateAfter: analysis.mateAfter,
+        turn: record.turn
+    };
+
+    if (c === 'blunder') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Eval drop hua (${(Math.abs(analysis.drop) / 100).toFixed(1)} pawns). Behtar move tha: <strong>${bestSan}</strong>`;
+        }
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder blunder';
+            whyBtn.innerText = '💥 Kyu Blunder hai? (Reason & Better Move)';
+        }
+        if (blunderAct) blunderAct.classList.remove('hidden');
+    } else if (c === 'inaccuracy') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Ye move thodi kamzor hai. Iski jagah better move tha: <strong>${bestSan}</strong>`;
+        }
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder inaccuracy';
+            whyBtn.innerText = '⚠️ Kyu Inaccuracy hai? (Reason & Better Move)';
+        }
+        if (blunderAct) blunderAct.classList.remove('hidden');
+    } else if (c === 'mistake') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>❓ Mistake:</strong> Galti ho gayi! Behtar move tha: <strong>${bestSan}</strong>`;
+        }
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder mistake';
+            whyBtn.innerText = '❓ Kyu Mistake hai? (Reason & Better Move)';
+        }
+        if (blunderAct) blunderAct.classList.remove('hidden');
+    } else if (c === 'great') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>🎯 Great Move:</strong> Bahut badiya chaal! Tough position me aapne sabse accurate move dhoondha.`;
+        }
+        if (blunderAct) blunderAct.classList.add('hidden');
+    } else if (c === 'brilliant') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>💎 Brilliant (!!):</strong> Kamaal ka piece sacrifice aur zabardast tactical move!`;
+        }
+        if (blunderAct) blunderAct.classList.add('hidden');
+    } else if (c === 'best') {
+        if (textEl) {
+            textEl.innerHTML = `<strong>⭐ Best Move:</strong> Engine ki number 1 choice! Bilkul sahi chaal.`;
+        }
+        if (blunderAct) blunderAct.classList.add('hidden');
+    } else {
+        if (textEl) {
+            textEl.innerHTML = `<strong>✓ Good Move:</strong> Solid position banaye rakhi hai.`;
+        }
+        if (blunderAct) blunderAct.classList.add('hidden');
+    }
+}
+
+function explainMoveDetails(moveData) {
+    if (!moveData) return null;
+    const { moveUci, bestMoveUci, punishMoveUci, boardBefore, boardAfter, drop, mateAfter, classification } = moveData;
+
+    let playedSan = uciToSanReadable(moveUci, boardBefore);
+    let bestSan = uciToSanReadable(bestMoveUci, boardBefore);
+    let punishSan = uciToSanReadable(punishMoveUci, boardAfter);
+
+    let moveSr = 8 - parseInt(moveUci[1], 10);
+    let moveSc = moveUci.charCodeAt(0) - 97;
+    let moveTr = 8 - parseInt(moveUci[3], 10);
+    let moveTc = moveUci.charCodeAt(2) - 97;
+    let playedPiece = boardBefore ? boardBefore[moveSr][moveSc] : '';
+    let capturedByPlayed = boardBefore ? boardBefore[moveTr][moveTc] : '';
+
+    let bestSr = bestMoveUci ? 8 - parseInt(bestMoveUci[1], 10) : -1;
+    let bestSc = bestMoveUci ? bestMoveUci.charCodeAt(0) - 97 : -1;
+    let bestTr = bestMoveUci ? 8 - parseInt(bestMoveUci[3], 10) : -1;
+    let bestTc = bestMoveUci ? bestMoveUci.charCodeAt(2) - 97 : -1;
+    let bestPiece = (bestSr >= 0 && bestSc >= 0 && boardBefore) ? boardBefore[bestSr][bestSc] : '';
+
+    let punishSr = punishMoveUci ? 8 - parseInt(punishMoveUci[1], 10) : -1;
+    let punishSc = punishMoveUci ? punishMoveUci.charCodeAt(0) - 97 : -1;
+    let punishTr = punishMoveUci ? 8 - parseInt(punishMoveUci[3], 10) : -1;
+    let punishTc = punishMoveUci ? punishMoveUci.charCodeAt(2) - 97 : -1;
+    let capturedByPunish = (punishTr >= 0 && punishTc >= 0 && boardAfter) ? boardAfter[punishTr][punishTc] : '';
+
+    let dropPawns = (Math.abs(drop || 0) / 100).toFixed(1);
+    let destSquare = moveUci.substring(2, 4);
+    let bestDestSquare = bestMoveUci ? bestMoveUci.substring(2, 4) : '';
+    let punishDestSquare = punishMoveUci ? punishMoveUci.substring(2, 4) : '';
+
+    let hindiPiece = getHindiPieceName(playedPiece);
+    let hindiBestPiece = getHindiPieceName(bestPiece);
+
+    let reasonHindi = '';
+    let betterReasonHindi = '';
+
+    // Generate Better Move Reason
+    if (bestSan === 'O-O' || bestSan === 'O-O-O') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan} (Castling)</strong> thi, jo Raja (King) ko safe square par le jaati hai aur Haathi (Rook) ko center attack ke liye activate karti hai.`;
+    } else if (bestPiece && bestPiece.toUpperCase() === 'N') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan}</strong> thi, jo Ghoda (Knight) ko center square (${bestDestSquare}) par active karta hai aur opponent ke defense par pressure banata hai.`;
+    } else if (bestPiece && bestPiece.toUpperCase() === 'B') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan}</strong> thi, jo Oont (Bishop) ke liye lambi diagonal kholta hai aur powerful attack/pin create karta hai.`;
+    } else if (bestPiece && bestPiece.toUpperCase() === 'P') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan}</strong> thi, jo center me space banata hai aur baaki pieces ke development ko easy karta hai.`;
+    } else if (bestPiece && bestPiece.toUpperCase() === 'Q') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan}</strong> thi, jo Wazir (Queen) ko active tactical position me laata hai aur opponent par instant threat create karta hai.`;
+    } else if (bestPiece && bestPiece.toUpperCase() === 'R') {
+        betterReasonHindi = `Behtar chaal <strong>${bestSan}</strong> thi, jo Haathi (Rook) ko open file par activate karta hai.`;
+    } else {
+        betterReasonHindi = `Engine ke mutabiq sabse solid move <strong>${bestSan}</strong> tha, jo position ko mazboot rakhta hai aur advantage barqarar rakhta hai.`;
+    }
+
+    if (classification === 'blunder') {
+        if (mateAfter && mateAfter > 0) {
+            reasonHindi = `Is move ki wajah se opponent ko seedha <strong>Checkmate (Mate in ${mateAfter})</strong> mil raha hai! Opponent <strong>${punishSan}</strong> se shuru karke game jeet lega.`;
+            betterReasonHindi = `Behtar move <strong>${bestSan}</strong> tha, jo opponent ke checkmate threat ko block karta hai aur King ko escape route deta hai.`;
+        } else if (punishTr === moveTr && punishTc === moveTc) {
+            reasonHindi = `Aapka ${hindiPiece} destination square (<strong>${destSquare}</strong>) par bina kisi defense ke undefended (hanging) chhut gaya! Opponent isko <strong>${punishSan}</strong> se seedha free capture kar lega.`;
+        } else if (capturedByPunish) {
+            let hindiLost = getHindiPieceName(capturedByPunish);
+            reasonHindi = `Is chaal se aapka dusra mohra <strong>${hindiLost}</strong> (${punishDestSquare} par) ka protection hat gaya, jise opponent <strong>${punishSan}</strong> khel kar win kar lega!`;
+        } else {
+            reasonHindi = `Is move se aapki strong position collapse ho gayi aur lagbhag <strong>${dropPawns} pawns</strong> ka bhari nuksaan hua. Opponent ki reply <strong>${punishSan}</strong> game ka rukh badal degi.`;
+        }
+    } else if (classification === 'inaccuracy') {
+        // INACCURACY REASON
+        if (bestPiece && bestPiece.toUpperCase() !== 'P' && playedPiece && playedPiece.toUpperCase() === 'P') {
+            reasonHindi = `Aapne active piece develop karne ke bajaye thoda passive pawn move chala. Isse match ki <strong>initiative aur speed</strong> kam ho gayi (-${dropPawns} pawns drop).`;
+        } else if (['e4','d4','e5','d5','c4','c5'].includes(bestDestSquare) && !['e4','d4','e5','d5','c4','c5'].includes(destSquare)) {
+            reasonHindi = `Is move se center control par dabav kam ho gaya. Board par center hold karne ka behtar mouka tha. Opponent <strong>${punishSan}</strong> khel kar counterplay pa sakta hai.`;
+        } else if (capturedByPlayed) {
+            reasonHindi = `Ye capture thoda jaldbazi me kiya gaya, jisse opponent ke pieces ko better square mil gaya aur aapki advantage (-${dropPawns} pawns) slip ho gayi.`;
+        } else {
+            reasonHindi = `Ye koi direct piece-loss blunder to nahi hai, lekin isse position thodi weak ho gayi (-${dropPawns} pawns). Opponent ko <strong>${punishSan}</strong> khel kar counter-attack ka chance mil sakta hai.`;
+        }
+    } else if (classification === 'mistake') {
+        // MISTAKE REASON
+        if (capturedByPunish) {
+            let hindiLost = getHindiPieceName(capturedByPunish);
+            reasonHindi = `Is move se aapne opponent ko <strong>${hindiLost}</strong> par attack karne ka clear advantage de diya. Opponent <strong>${punishSan}</strong> khel kar faayda uthayega.`;
+        } else {
+            reasonHindi = `Ye move ek clear mistake hai! Position me <strong>${dropPawns} pawns</strong> ki evaluation drop hui. Opponent <strong>${punishSan}</strong> se lead le sakta hai.`;
+        }
+    } else if (classification === 'brilliant') {
+        reasonHindi = `💎 <strong>Brilliant Move (!!):</strong> Kamaal ka piece sacrifice! Aapne short-term material dekar game-winning attack aur decisive advantage secure ki.`;
+        betterReasonHindi = `Aapne board par sabse aggressive aur winning path find kiya. Zabardast vision!`;
+    } else if (classification === 'great') {
+        reasonHindi = `🎯 <strong>Great Move (!):</strong> Mushkil position me sabse accurate defensive ya attacking move dhoondha jo game ka balance aapke haq me le aaya.`;
+        betterReasonHindi = `Engine ke hisab se ye critical situation ki best move thi.`;
+    } else if (classification === 'best') {
+        reasonHindi = `⭐ <strong>Best Move (★):</strong> Engine ki absolute #1 choice! Position bilkul solid aur mathematically best hai.`;
+        betterReasonHindi = `Yehi sabse optimal play tha.`;
+    } else {
+        reasonHindi = `✓ <strong>Good Move:</strong> Solid position banaye rakhi hai.`;
+    }
+
+    return {
+        playedSan,
+        bestSan,
+        punishSan: punishSan || punishMoveUci,
+        classification,
+        reasonHindi,
+        betterReasonHindi,
+        dropPawns,
+        moveUci,
+        bestMoveUci,
+        punishMoveUci,
+        moveTr, moveTc,
+        bestTr, bestTc,
+        punishTr, punishTc
+    };
+}
+
+function explainBlunderDetails(blunderData) {
+    return explainMoveDetails(blunderData);
+}
+
+window.openWhyBlunderModal = function(customBlunderData) {
+    let data = customBlunderData || currentLiveBlunderData;
+    if (!data) return;
+
+    let expl = explainMoveDetails(data);
+    if (!expl) return;
+
+    let modal = document.getElementById('blunderExplModal');
+    let modalBox = document.getElementById('blunderModalBox');
+    let iconEl = document.getElementById('moveExplIcon');
+    let titleEl = document.getElementById('moveExplTitle');
+    let subTitleEl = document.getElementById('blunderSubTitle');
+
+    let playedEl = document.getElementById('blunderPlayedMove');
+    let playedBadge = document.getElementById('explPlayedBadge');
+    let bestEl = document.getElementById('blunderBestMove');
+    let bestBadge = document.getElementById('explBetterBadge');
+
+    let whyTitleEl = document.getElementById('explWhyTitle');
+    let reasonEl = document.getElementById('blunderReasonText');
+    let betterReasonEl = document.getElementById('explBetterReasonText');
+    let punishEl = document.getElementById('blunderPunishMove');
+    let punishLabel = document.getElementById('punishBoxLabel');
+
+    if (modalBox) {
+        modalBox.className = `modal-box blunder-modal-box ${expl.classification}`;
+    }
+
+    let c = expl.classification;
+    if (c === 'blunder') {
+        if (iconEl) iconEl.innerText = '💥';
+        if (titleEl) titleEl.innerText = 'Blunder Explanation';
+        if (subTitleEl) subTitleEl.innerText = 'Why is this move a blunder? (Kyu blunder hai?)';
+        if (whyTitleEl) whyTitleEl.innerText = '💥 Kyu Blunder Hai? (Blunder Reason):';
+        if (punishLabel) punishLabel.innerText = "Opponent's Winning Reply (Fayda):";
+        if (playedBadge) { playedBadge.className = 'card-badge blunder'; playedBadge.innerText = '?? Blunder'; }
+    } else if (c === 'inaccuracy') {
+        if (iconEl) iconEl.innerText = '⚠️';
+        if (titleEl) titleEl.innerText = 'Inaccuracy Explanation';
+        if (subTitleEl) subTitleEl.innerText = 'Why is this move an inaccuracy? (Kyu inaccuracy hai?)';
+        if (whyTitleEl) whyTitleEl.innerText = '⚠️ Kyu Inaccuracy Hai? (Inaccuracy Reason):';
+        if (punishLabel) punishLabel.innerText = "Opponent's Counterplay Reply:";
+        if (playedBadge) { playedBadge.className = 'card-badge inaccuracy'; playedBadge.innerText = '?! Inaccuracy'; }
+    } else if (c === 'mistake') {
+        if (iconEl) iconEl.innerText = '❓';
+        if (titleEl) titleEl.innerText = 'Mistake Explanation';
+        if (subTitleEl) subTitleEl.innerText = 'Why is this move a mistake? (Kyu mistake hai?)';
+        if (whyTitleEl) whyTitleEl.innerText = '❓ Kyu Mistake Hai? (Mistake Reason):';
+        if (punishLabel) punishLabel.innerText = "Opponent's Punishment:";
+        if (playedBadge) { playedBadge.className = 'card-badge mistake'; playedBadge.innerText = '? Mistake'; }
+    } else {
+        if (iconEl) iconEl.innerText = '💎';
+        if (titleEl) titleEl.innerText = 'Move Analysis & Insight';
+        if (subTitleEl) subTitleEl.innerText = 'Engine Tactical Evaluation';
+        if (whyTitleEl) whyTitleEl.innerText = 'Move Insight:';
+        if (punishLabel) punishLabel.innerText = "Opponent's Reply:";
+        if (playedBadge) { playedBadge.className = `card-badge ${c}`; playedBadge.innerText = c.toUpperCase(); }
+    }
+
+    if (playedEl) playedEl.innerText = `${expl.playedSan} (${expl.moveUci.substring(0,2)} → ${expl.moveUci.substring(2,4)})`;
+    if (bestEl) bestEl.innerText = `${expl.bestSan} (${expl.bestMoveUci ? expl.bestMoveUci.substring(0,2) + ' → ' + expl.bestMoveUci.substring(2,4) : ''})`;
+    if (bestBadge) bestBadge.innerText = '★ Best Move';
+
+    if (reasonEl) reasonEl.innerHTML = expl.reasonHindi;
+    if (betterReasonEl) betterReasonEl.innerHTML = expl.betterReasonHindi || 'Engine choice continuation.';
+    if (punishEl) punishEl.innerText = expl.punishSan || 'Positional Advantage';
+
+    if (modal) modal.classList.remove('hidden');
+};
+
+window.closeBlunderModal = function() {
+    let modal = document.getElementById('blunderExplModal');
+    if (modal) modal.classList.add('hidden');
+};
+
+window.highlightBlunderOnBoard = function() {
+    let data = currentLiveBlunderData;
+    if (!data) return;
+
+    let expl = explainMoveDetails(data);
+    if (!expl) return;
+
+    analysisHighlights = {
+        blunder: expl.classification === 'blunder' ? { row: expl.moveTr, col: expl.moveTc } : null,
+        inaccuracy: (expl.classification === 'inaccuracy' || expl.classification === 'mistake') ? { row: expl.moveTr, col: expl.moveTc } : null,
+        punish: expl.punishTr >= 0 ? { row: expl.punishTr, col: expl.punishTc } : null,
+        best: expl.bestTr >= 0 ? { row: expl.bestTr, col: expl.bestTc } : null
+    };
+
+    closeBlunderModal();
+    renderBoard();
+};
+
+window.startPostGameReview = async function() {
+    let goModal = document.getElementById('gameOverModal');
+    if (goModal) goModal.classList.add('hidden');
+
+    if (gameMovesRecord.length === 0) {
+        alert("Is match me abhi koi move nahi khela gaya hai jisko review kiya ja sake.");
+        return;
+    }
+
+    let reviewModal = document.getElementById('gameAnalysisModal');
+    let loadingState = document.getElementById('analysisLoadingState');
+    let resultsState = document.getElementById('analysisResultsState');
+
+    if (reviewModal) reviewModal.classList.remove('hidden');
+    if (loadingState) loadingState.classList.remove('hidden');
+    if (resultsState) resultsState.classList.add('hidden');
+
+    await runFullGameReview();
+};
+
+window.closeGameAnalysisModal = function() {
+    let reviewModal = document.getElementById('gameAnalysisModal');
+    if (reviewModal) reviewModal.classList.add('hidden');
+};
+
+async function runFullGameReview() {
+    let progressText = document.getElementById('analysisProgressText');
+    let progressBar = document.getElementById('analysisProgressBar');
+
+    let totalMoves = gameMovesRecord.length;
+    let counts = { brilliant: 0, great: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+    let whiteAccSum = 0, whiteCount = 0;
+    let blackAccSum = 0, blackCount = 0;
+
+    for (let i = 0; i < totalMoves; i++) {
+        let rec = gameMovesRecord[i];
+
+        if (progressText) progressText.innerText = `Stockfish is reviewing move ${i + 1} of ${totalMoves}...`;
+        if (progressBar) progressBar.style.width = `${Math.round(((i + 1) / totalMoves) * 100)}%`;
+
+        if (!rec.analysis) {
+            const evalBefore = await evaluatePositionCached(rec.fenBefore, 250);
+            const evalAfter = await evaluatePositionCached(rec.fenAfter, 250);
+            rec.analysis = classifyMove(rec, evalBefore, evalAfter);
+        }
+
+        let c = rec.analysis.classification;
+        counts[c] = (counts[c] || 0) + 1;
+
+        let moveAcc = Math.max(0, Math.min(100, 100 - (Math.max(0, rec.analysis.drop) * 0.25)));
+        if (rec.turn === 'white') {
+            whiteAccSum += moveAcc;
+            whiteCount++;
+        } else {
+            blackAccSum += moveAcc;
+            blackCount++;
+        }
+    }
+
+    let whiteAcc = whiteCount > 0 ? (whiteAccSum / whiteCount).toFixed(1) : '100.0';
+    let blackAcc = blackCount > 0 ? (blackAccSum / blackCount).toFixed(1) : '100.0';
+
+    postGameAnalysisData = {
+        whiteAcc,
+        blackAcc,
+        counts
+    };
+
+    let whiteAccEl = document.getElementById('reviewWhiteAcc');
+    let blackAccEl = document.getElementById('reviewBlackAcc');
+    if (whiteAccEl) whiteAccEl.innerText = `${whiteAcc}%`;
+    if (blackAccEl) blackAccEl.innerText = `${blackAcc}%`;
+
+    let elB = document.getElementById('sumBrilliantCount'); if (elB) elB.innerText = counts.brilliant || 0;
+    let elG = document.getElementById('sumGreatCount'); if (elG) elG.innerText = counts.great || 0;
+    let elBest = document.getElementById('sumBestCount'); if (elBest) elBest.innerText = counts.best || 0;
+    let elI = document.getElementById('sumInaccuracyCount'); if (elI) elI.innerText = counts.inaccuracy || 0;
+    let elM = document.getElementById('sumMistakeCount'); if (elM) elM.innerText = counts.mistake || 0;
+    let elBl = document.getElementById('sumBlunderCount'); if (elBl) elBl.innerText = counts.blunder || 0;
+
+    let loadingState = document.getElementById('analysisLoadingState');
+    let resultsState = document.getElementById('analysisResultsState');
+    if (loadingState) loadingState.classList.add('hidden');
+    if (resultsState) resultsState.classList.remove('hidden');
+
+    postGameReviewIndex = 0;
+    displayReviewStep(0);
+}
+
+function displayReviewStep(index) {
+    if (index < 0 || index >= gameMovesRecord.length) return;
+    postGameReviewIndex = index;
+    let rec = gameMovesRecord[index];
+
+    let titleEl = document.getElementById('reviewStepMoveTitle');
+    let badgeEl = document.getElementById('reviewStepBadge');
+    let commentEl = document.getElementById('reviewStepComment');
+    let blunderActEl = document.getElementById('reviewStepBlunderAction');
+    let indexTextEl = document.getElementById('reviewStepIndexText');
+
+    let playedSan = uciToSanReadable(rec.uci, rec.boardBefore);
+    let bestSan = rec.analysis ? uciToSanReadable(rec.analysis.bestMove, rec.boardBefore) : '';
+
+    if (titleEl) titleEl.innerText = `Move ${rec.moveNumber} (${rec.turn.toUpperCase()}): ${playedSan}`;
+    if (indexTextEl) indexTextEl.innerText = `${index + 1} / ${gameMovesRecord.length}`;
+
+    if (rec.analysis) {
+        let c = rec.analysis.classification;
+        if (badgeEl) {
+            badgeEl.className = `classification-pill ${c}`;
+            badgeEl.innerText = `${getClassificationSymbol(c)} ${c.toUpperCase()}`;
+        }
+
+        if (c === 'blunder') {
+            if (commentEl) commentEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Iske badle best move tha: <strong>${bestSan}</strong>`;
+        } else if (c === 'inaccuracy') {
+            if (commentEl) commentEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Kamzor move. Behtar tha: <strong>${bestSan}</strong>`;
+        } else if (c === 'mistake') {
+            if (commentEl) commentEl.innerHTML = `<strong>❓ Mistake:</strong> Galti! Behtar move tha: <strong>${bestSan}</strong>`;
+        } else if (c === 'brilliant') {
+            if (commentEl) commentEl.innerHTML = `<strong>💎 Brilliant:</strong> Zabardast tactical move!`;
+        } else if (c === 'great') {
+            if (commentEl) commentEl.innerHTML = `<strong>🎯 Great Move:</strong> Bahut acchi chaal!`;
+        } else if (c === 'best') {
+            if (commentEl) commentEl.innerHTML = `<strong>⭐ Best Move:</strong> Top engine move!`;
+        } else {
+            if (commentEl) commentEl.innerHTML = `<strong>✓ Good Move:</strong> Solid play.`;
+        }
+
+        if (c === 'blunder' || c === 'inaccuracy' || c === 'mistake') {
+            if (blunderActEl) {
+                blunderActEl.classList.remove('hidden');
+                let btn = document.getElementById('btnReviewWhyMove') || blunderActEl.querySelector('button');
+                if (btn) {
+                    btn.className = `btn-why-blunder small ${c}`;
+                    if (c === 'blunder') btn.innerText = '💥 Kyu Blunder hai? (Reason & Better Move)';
+                    else if (c === 'inaccuracy') btn.innerText = '⚠️ Kyu Inaccuracy hai? (Reason & Better Move)';
+                    else btn.innerText = '❓ Kyu Mistake hai? (Reason & Better Move)';
+                }
+            }
+        } else {
+            if (blunderActEl) blunderActEl.classList.add('hidden');
+        }
+    }
+
+    // Update board to this step
+    board = rec.boardAfter.map(r => r.slice());
+    activeSquareBadges = {};
+    if (rec.analysis) {
+        activeSquareBadges[`${rec.tr},${rec.tc}`] = {
+            classification: rec.analysis.classification,
+            symbol: getClassificationSymbol(rec.analysis.classification)
+        };
+    }
+    renderBoard();
+}
+
+window.reviewStepPrev = function() {
+    if (postGameReviewIndex > 0) {
+        displayReviewStep(postGameReviewIndex - 1);
+    }
+};
+
+window.reviewStepNext = function() {
+    if (postGameReviewIndex < gameMovesRecord.length - 1) {
+        displayReviewStep(postGameReviewIndex + 1);
+    }
+};
+
+window.reviewStepFirst = function() {
+    displayReviewStep(0);
+};
+
+window.reviewStepLast = function() {
+    displayReviewStep(gameMovesRecord.length - 1);
+};
+
+window.reviewStepWhyBlunder = function() {
+    let rec = gameMovesRecord[postGameReviewIndex];
+    if (rec && rec.analysis) {
+        let bData = {
+            moveUci: rec.uci,
+            bestMoveUci: rec.analysis.bestMove,
+            punishMoveUci: rec.analysis.punishMove,
+            boardBefore: rec.boardBefore,
+            boardAfter: rec.boardAfter,
+            classification: rec.analysis.classification,
+            drop: rec.analysis.drop,
+            scoreBefore: rec.analysis.scoreBefore,
+            scoreAfter: rec.analysis.scoreAfter,
+            mateAfter: rec.analysis.mateAfter,
+            turn: rec.turn
+        };
+        currentLiveBlunderData = bData;
+        openWhyBlunderModal(bData);
+    }
+};

@@ -326,23 +326,9 @@ io.on('connection', (socket) => {
             return null;
         }
 
-        // 1. Try finding opponent in exact timeControl queue
+        // Matchmaking strictly with players who selected the exact same time control (e.g. 1 min with 1 min)
         let matchedOpponent = tryFindOpponent(timeControl);
         let agreedTimeControl = timeControl;
-
-        // 2. If no exact match, check ANY other queue so waiting players match immediately!
-        if (!matchedOpponent) {
-            const allTcs = [300, 180, 60, 600];
-            for (let tc of allTcs) {
-                if (tc !== timeControl) {
-                    matchedOpponent = tryFindOpponent(tc);
-                    if (matchedOpponent) {
-                        agreedTimeControl = tc;
-                        break;
-                    }
-                }
-            }
-        }
 
         if (matchedOpponent) {
             const potentialOpponent = matchedOpponent;
