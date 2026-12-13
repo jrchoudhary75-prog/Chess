@@ -426,8 +426,15 @@
     <div id="game-container" class="hidden">
       <div class="game-layout">
           
-          <!-- Board Area: Opponent HUD + Chessboard + User HUD -->
+          <!-- Board Area: Opening Banner + Opponent HUD + Chessboard + User HUD -->
           <div class="board-area">
+
+              <!-- Live Opening Banner (Online & Offline) -->
+              <div id="openingBanner" class="opening-banner">
+                  <span class="opening-icon">📖</span>
+                  <span id="openingEcoBadge" class="opening-eco hidden">B00</span>
+                  <span id="openingNameText" class="opening-name">Starting Position</span>
+              </div>
               
               <!-- Top Opponent HUD -->
               <div class="player-hud" id="opponent-hud">
@@ -664,6 +671,7 @@
         <div>
           <h2>🔍 Match Analysis & Review</h2>
           <div class="review-subtitle">Stockfish 16 Engine Deep Analysis</div>
+          <div id="reviewOpeningBadge" class="review-opening-pill hidden">📖 Starting Position</div>
         </div>
         <button onclick="closeGameAnalysisModal()" class="modal-close-x">&times;</button>
       </div>
@@ -695,8 +703,9 @@
           </div>
         </div>
 
-        <!-- Breakdown counters (Brilliant, Great, Best, Inaccuracies, Mistakes, Blunders) -->
+        <!-- Breakdown counters (Book, Brilliant, Great, Best, Inaccuracies, Mistakes, Blunders) -->
         <div class="classification-summary-grid">
+          <div class="sum-row book"><span class="sum-icon">📖</span><span>Book (📖)</span><span id="sumBookCount">0</span></div>
           <div class="sum-row brilliant"><span class="sum-icon">💎</span><span>Brilliant (!!)</span><span id="sumBrilliantCount">0</span></div>
           <div class="sum-row great"><span class="sum-icon">🎯</span><span>Great (!)</span><span id="sumGreatCount">0</span></div>
           <div class="sum-row best"><span class="sum-icon">⭐</span><span>Best (★)</span><span id="sumBestCount">0</span></div>
@@ -980,6 +989,7 @@
 
   <!-- Scripts -->
   <script src="/socket.io/socket.io.js"></script>
+  <script src="openings.js"></script>
   <script src="game.js"></script>
 </body>
 </html>

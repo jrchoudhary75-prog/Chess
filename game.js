@@ -52,6 +52,7 @@ let activeSquareBadges = {};
 let analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
 let postGameReviewIndex = 0;
 let postGameAnalysisData = null;
+let liveAnalysisSeq = 0;
 let isSoundEnabled = true;
 const evalCache = new Map();
 
@@ -486,6 +487,7 @@ function startGame() {
     activeSquareBadges = {};
     analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
     currentLiveBlunderData = null;
+    liveAnalysisSeq++;
 
     let liveBox = document.getElementById('liveAnalysisBox');
     let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
@@ -509,6 +511,7 @@ function startGame() {
     }
 
     updateMoveHistoryDisplay();
+    updateOpeningBanner();
     renderBoard();
     startClockTimer();
 
@@ -693,11 +696,6 @@ function animateAndMakeMove(sr, sc, tr, tc, callback, isLocal = true) {
 
     playSound(targetPiece ? 'capture' : 'move');
 
-    let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
-    let moveStr = `${fileChars[sc]}${8 - sr} → ${fileChars[tc]}${8 - tr}`;
-    historyLog.push(moveStr);
-    updateMoveHistoryDisplay();
-
     if (gameMode === 'friend' && isLocal && myRoomId && socket) {
         socket.emit('make-move', { roomId: myRoomId, move: { sr, sc, tr, tc } });
     }
@@ -762,6 +760,11 @@ function executeMoveLogic(sr, sc, tr, tc) {
     let targetPiece = board[tr][tc];
     let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     let uci = `${fileChars[sc]}${8 - sr}${fileChars[tc]}${8 - tr}`;
+    let promoChar = (piece && piece.toLowerCase() === 'p' && (tr === 0 || tr === 7)) ? 'Q' : '';
+    if (promoChar) uci += 'q';
+
+    // Build base FIDE SAN before mutating board
+    let baseSan = buildSanForMove(boardBefore, sr, sc, tr, tc, castlingRights, enPassantSquare, promoChar);
 
     saveState();
 
@@ -801,6 +804,12 @@ function executeMoveLogic(sr, sc, tr, tc) {
     turn = turn === 'white' ? 'black' : 'white';
     updateClocksDisplay();
 
+    // Append '+' for check or '#' for checkmate
+    let san = appendCheckOrMateSuffix(baseSan, board, turn, castlingRights, enPassantSquare);
+
+    historyLog.push(san);
+    updateMoveHistoryDisplay();
+
     let fenAfter = getFen();
     let boardAfter = board.map(row => row.slice());
 
@@ -813,7 +822,8 @@ function executeMoveLogic(sr, sc, tr, tc) {
         piece: piece,
         targetPiece: targetPiece,
         uci: uci,
-        moveStr: `${fileChars[sc]}${8 - sr} → ${fileChars[tc]}${8 - tr}`,
+        san: san,
+        moveStr: san,
         fenBefore: fenBefore,
         fenAfter: fenAfter,
         boardBefore: boardBefore,
@@ -822,11 +832,16 @@ function executeMoveLogic(sr, sc, tr, tc) {
     };
     gameMovesRecord.push(record);
 
+    // Update Live Opening Banner in both Online and Offline modes
+    updateOpeningBanner();
+
     // Reset temporary highlight indicators on new move
     analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
 
     // Live Move Analysis for Offline & Bot Match
     if ((gameMode === 'bot' && isPlayerMove) || gameMode === 'offline') {
+        activeSquareBadges = {};
+        currentLiveBlunderData = null;
         analyzePlayerMoveLive(record);
     }
 }
@@ -872,13 +887,15 @@ window.undoMove = function() {
     validMoves = [];
     hintSquare = null;
     activeSquareBadges = {};
-    analysisHighlights = { blunder: null, punish: null, best: null };
+    analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
     currentLiveBlunderData = null;
+    liveAnalysisSeq++;
     let liveBlunderAct = document.getElementById('liveBlunderAction');
     if (liveBlunderAct) liveBlunderAct.classList.add('hidden');
     let liveBadge = document.getElementById('liveMoveBadge');
     if (liveBadge) { liveBadge.className = 'classification-pill waiting'; liveBadge.innerText = 'Move undone'; }
     updateMoveHistoryDisplay();
+    updateOpeningBanner();
     renderBoard();
 };
 
@@ -1082,20 +1099,21 @@ function getFen() {
     return fen;
 }
 
-function getValidMoves(row, col) {
-    let piece = board[row][col];
+function getValidMovesOnState(b, row, col, castlingState, epSquare) {
+    let piece = b[row][col];
     if (!piece) return [];
     let color = piece === piece.toUpperCase() ? 'white' : 'black';
     let rawMoves = [];
     let p = piece.toLowerCase();
+    let cr = castlingState || { K: false, Q: false, k: false, q: false };
 
     if (p === 'p') {
         let dir = color === 'white' ? -1 : 1;
         let startRow = color === 'white' ? 6 : 1;
         let r = row + dir;
-        if (r >= 0 && r < 8 && !board[r][col]) {
+        if (r >= 0 && r < 8 && !b[r][col]) {
             rawMoves.push({ row: r, col: col });
-            if (row === startRow && !board[row + 2 * dir][col] && !board[r][col]) {
+            if (row === startRow && !b[row + 2 * dir][col] && !b[r][col]) {
                 rawMoves.push({ row: row + 2 * dir, col: col });
             }
         }
@@ -1103,11 +1121,11 @@ function getValidMoves(row, col) {
             let dc = (i === 0 ? -1 : 1);
             let c = col + dc;
             if (c >= 0 && c < 8 && r >= 0 && r < 8) {
-                let target = board[r][c];
+                let target = b[r][c];
                 if (target && (target === target.toUpperCase() ? 'white' : 'black') !== color) {
                     rawMoves.push({ row: r, col: c });
                 }
-                if (enPassantSquare && enPassantSquare.row === r && enPassantSquare.col === c) {
+                if (epSquare && epSquare.row === r && epSquare.col === c) {
                     rawMoves.push({ row: r, col: c });
                 }
             }
@@ -1118,7 +1136,7 @@ function getValidMoves(row, col) {
             let s = steps[i];
             let r = row + s[0], c = col + s[1];
             if (r >= 0 && r < 8 && c >= 0 && c < 8) {
-                let target = board[r][c];
+                let target = b[r][c];
                 if (!target || (target === target.toUpperCase() ? 'white' : 'black') !== color) {
                     rawMoves.push({ row: r, col: c });
                 }
@@ -1132,7 +1150,7 @@ function getValidMoves(row, col) {
             let d = dirs[i];
             let r = row + d[0], c = col + d[1];
             while (r >= 0 && r < 8 && c >= 0 && c < 8) {
-                let target = board[r][c];
+                let target = b[r][c];
                 if (!target) {
                     rawMoves.push({ row: r, col: c });
                 } else {
@@ -1150,7 +1168,7 @@ function getValidMoves(row, col) {
             let d = dirs[i];
             let r = row + d[0], c = col + d[1];
             if (r >= 0 && r < 8 && c >= 0 && c < 8) {
-                let target = board[r][c];
+                let target = b[r][c];
                 if (!target || (target === target.toUpperCase() ? 'white' : 'black') !== color) {
                     rawMoves.push({ row: r, col: c });
                 }
@@ -1158,17 +1176,17 @@ function getValidMoves(row, col) {
         }
         let oppColor = color === 'white' ? 'black' : 'white';
         if (color === 'white' && row === 7 && col === 4) {
-            if (castlingRights.K && !board[7][5] && !board[7][6] && !isSquareAttackedOnBoard(board, 7, 4, oppColor) && !isSquareAttackedOnBoard(board, 7, 5, oppColor) && !isSquareAttackedOnBoard(board, 7, 6, oppColor)) {
+            if (cr.K && !b[7][5] && !b[7][6] && !isSquareAttackedOnBoard(b, 7, 4, oppColor) && !isSquareAttackedOnBoard(b, 7, 5, oppColor) && !isSquareAttackedOnBoard(b, 7, 6, oppColor)) {
                 rawMoves.push({ row: 7, col: 6 });
             }
-            if (castlingRights.Q && !board[7][1] && !board[7][2] && !board[7][3] && !isSquareAttackedOnBoard(board, 7, 4, oppColor) && !isSquareAttackedOnBoard(board, 7, 3, oppColor) && !isSquareAttackedOnBoard(board, 7, 2, oppColor)) {
+            if (cr.Q && !b[7][1] && !b[7][2] && !b[7][3] && !isSquareAttackedOnBoard(b, 7, 4, oppColor) && !isSquareAttackedOnBoard(b, 7, 3, oppColor) && !isSquareAttackedOnBoard(b, 7, 2, oppColor)) {
                 rawMoves.push({ row: 7, col: 2 });
             }
         } else if (color === 'black' && row === 0 && col === 4) {
-            if (castlingRights.k && !board[0][5] && !board[0][6] && !isSquareAttackedOnBoard(board, 0, 4, oppColor) && !isSquareAttackedOnBoard(board, 0, 5, oppColor) && !isSquareAttackedOnBoard(board, 0, 6, oppColor)) {
+            if (cr.k && !b[0][5] && !b[0][6] && !isSquareAttackedOnBoard(b, 0, 4, oppColor) && !isSquareAttackedOnBoard(b, 0, 5, oppColor) && !isSquareAttackedOnBoard(b, 0, 6, oppColor)) {
                 rawMoves.push({ row: 0, col: 6 });
             }
-            if (castlingRights.q && !board[0][1] && !board[0][2] && !board[0][3] && !isSquareAttackedOnBoard(board, 0, 4, oppColor) && !isSquareAttackedOnBoard(board, 0, 3, oppColor) && !isSquareAttackedOnBoard(board, 0, 2, oppColor)) {
+            if (cr.q && !b[0][1] && !b[0][2] && !b[0][3] && !isSquareAttackedOnBoard(b, 0, 4, oppColor) && !isSquareAttackedOnBoard(b, 0, 3, oppColor) && !isSquareAttackedOnBoard(b, 0, 2, oppColor)) {
                 rawMoves.push({ row: 0, col: 2 });
             }
         }
@@ -1177,7 +1195,10 @@ function getValidMoves(row, col) {
     let legalMoves = [];
     for (let i = 0; i < rawMoves.length; i++) {
         let m = rawMoves[i];
-        let tempBoard = board.map(r => r.slice());
+        let tempBoard = b.map(r => r.slice());
+        if (p === 'p' && epSquare && m.row === epSquare.row && m.col === epSquare.col) {
+            tempBoard[row][m.col] = '';
+        }
         tempBoard[m.row][m.col] = tempBoard[row][col];
         tempBoard[row][col] = '';
 
@@ -1186,6 +1207,119 @@ function getValidMoves(row, col) {
         }
     }
     return legalMoves;
+}
+
+function getValidMoves(row, col) {
+    return getValidMovesOnState(board, row, col, castlingRights, enPassantSquare);
+}
+
+function hasAnyLegalMovesOnState(b, color, castlingState, epSquare) {
+    for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+            let piece = b[r][c];
+            if (piece && ((color === 'white' && piece === piece.toUpperCase()) || (color === 'black' && piece === piece.toLowerCase()))) {
+                let moves = getValidMovesOnState(b, r, c, castlingState, epSquare);
+                if (moves.length > 0) return true;
+            }
+        }
+    }
+    return false;
+}
+
+function buildSanForMove(boardState, sr, sc, tr, tc, castlingState, epSquare, promoChar = '') {
+    if (!boardState || sr < 0 || sr > 7 || sc < 0 || sc > 7 || tr < 0 || tr > 7 || tc < 0 || tc > 7) {
+        return '';
+    }
+    let piece = boardState[sr][sc];
+    if (!piece) return '';
+    let pUpper = piece.toUpperCase();
+    let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    let dest = fileChars[tc] + (8 - tr);
+
+    // Castling
+    if (pUpper === 'K' && Math.abs(tc - sc) === 2) {
+        return tc === 6 ? 'O-O' : 'O-O-O';
+    }
+
+    let target = boardState[tr][tc];
+    let isEnPassant = (pUpper === 'P' && sc !== tc && !target);
+    let isCapture = !!target || isEnPassant;
+
+    if (pUpper === 'P') {
+        let promo = promoChar ? `=${promoChar.toUpperCase()}` : ((tr === 0 || tr === 7) ? '=Q' : '');
+        return isCapture ? `${fileChars[sc]}x${dest}${promo}` : `${dest}${promo}`;
+    }
+
+    // Disambiguation for N, B, R, Q
+    let disambig = '';
+    if (pUpper !== 'K') {
+        let samePieces = [];
+        for (let r = 0; r < 8; r++) {
+            for (let c = 0; c < 8; c++) {
+                if ((r !== sr || c !== sc) && boardState[r][c] === piece) {
+                    let legal = getValidMovesOnState(boardState, r, c, castlingState, epSquare);
+                    if (legal.some(m => m.row === tr && m.col === tc)) {
+                        samePieces.push({ row: r, col: c });
+                    }
+                }
+            }
+        }
+        if (samePieces.length > 0) {
+            let sameFile = samePieces.some(s => s.col === sc);
+            let sameRank = samePieces.some(s => s.row === sr);
+            if (!sameFile) {
+                disambig = fileChars[sc];
+            } else if (!sameRank) {
+                disambig = String(8 - sr);
+            } else {
+                disambig = fileChars[sc] + (8 - sr);
+            }
+        }
+    }
+
+    return `${pUpper}${disambig}${isCapture ? 'x' : ''}${dest}`;
+}
+
+function appendCheckOrMateSuffix(baseSan, postBoard, oppColor, postCastling, postEp) {
+    if (!baseSan) return baseSan;
+    let attackerColor = oppColor === 'white' ? 'black' : 'white';
+    let inCheck = isKingPosAttacked(postBoard, oppColor, attackerColor);
+    if (!inCheck) return baseSan;
+    let hasLegal = hasAnyLegalMovesOnState(postBoard, oppColor, postCastling, postEp);
+    return baseSan + (hasLegal ? '+' : '#');
+}
+
+function getCurrentOpeningInfo() {
+    if (typeof detectChessOpening !== 'function' || gameMovesRecord.length === 0) {
+        return null;
+    }
+    let sanList = gameMovesRecord.map(r => r.san || r.moveStr);
+    return detectChessOpening(sanList);
+}
+
+function updateOpeningBanner() {
+    let ecoEl = document.getElementById('openingEcoBadge');
+    let nameEl = document.getElementById('openingNameText');
+    if (!nameEl) return null;
+
+    if (gameMovesRecord.length === 0) {
+        if (ecoEl) ecoEl.classList.add('hidden');
+        nameEl.innerText = 'Starting Position';
+        return null;
+    }
+
+    let opening = getCurrentOpeningInfo();
+    if (opening) {
+        if (ecoEl) {
+            ecoEl.innerText = opening.eco;
+            ecoEl.classList.remove('hidden');
+        }
+        nameEl.innerText = opening.name;
+    } else {
+        if (ecoEl) ecoEl.classList.add('hidden');
+        nameEl.innerText = 'Custom Opening';
+    }
+    return opening;
 }
 
 function isSquareAttackedOnBoard(b, r, c, attackerColor) {
@@ -1248,16 +1382,7 @@ function isKingPosAttacked(b, color, attackerColor) {
 }
 
 function hasAnyLegalMoves(color) {
-    for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-            let piece = board[r][c];
-            if (piece && ((color === 'white' && piece === piece.toUpperCase()) || (color === 'black' && piece === piece.toLowerCase()))) {
-                let moves = getValidMoves(r, c);
-                if (moves.length > 0) return true;
-            }
-        }
-    }
-    return false;
+    return hasAnyLegalMovesOnState(board, color, castlingRights, enPassantSquare);
 }
 
 // -------------------------------------------------------------
@@ -1809,27 +1934,38 @@ function uciToSanReadable(uci, boardState) {
     if (sr < 0 || sr > 7 || sc < 0 || sc > 7 || tr < 0 || tr > 7 || tc < 0 || tc > 7) {
         return uci;
     }
+    if (!boardState || !boardState[sr]) return uci;
+    let piece = boardState[sr][sc];
+    if (!piece) return uci;
 
-    let piece = boardState ? boardState[sr][sc] : '';
-    let target = boardState ? boardState[tr][tc] : '';
-    let pUpper = piece ? piece.toUpperCase() : '';
-    let fileChars = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    let baseSan = buildSanForMove(boardState, sr, sc, tr, tc, null, null, promo);
+    if (!baseSan) return uci;
 
-    // Castling
+    let postBoard = boardState.map(r => r.slice());
+    let pUpper = piece.toUpperCase();
+    let moveColor = piece === pUpper ? 'white' : 'black';
+    let oppColor = moveColor === 'white' ? 'black' : 'white';
+
     if (pUpper === 'K' && Math.abs(tc - sc) === 2) {
-        return tc === 6 ? 'O-O' : 'O-O-O';
+        if (tc === 6) {
+            postBoard[tr][5] = postBoard[tr][7];
+            postBoard[tr][7] = '';
+        } else if (tc === 2) {
+            postBoard[tr][3] = postBoard[tr][0];
+            postBoard[tr][0] = '';
+        }
+    }
+    if (pUpper === 'P' && sc !== tc && !postBoard[tr][tc]) {
+        postBoard[sr][tc] = '';
+    }
+    postBoard[tr][tc] = piece;
+    postBoard[sr][sc] = '';
+    if (pUpper === 'P' && (tr === 0 || tr === 7)) {
+        let pChar = promo ? promo.toUpperCase() : 'Q';
+        postBoard[tr][tc] = moveColor === 'white' ? pChar : pChar.toLowerCase();
     }
 
-    let isCapture = !!target;
-    let piecePrefix = pUpper === 'P' ? '' : pUpper;
-    if (pUpper === 'P' && isCapture) {
-        piecePrefix = fileChars[sc];
-    }
-    let capStr = isCapture ? 'x' : '';
-    let dest = fileChars[tc] + (8 - tr);
-    let promoStr = promo ? `=${promo}` : '';
-
-    return `${piecePrefix}${capStr}${dest}${promoStr}`;
+    return appendCheckOrMateSuffix(baseSan, postBoard, oppColor, null, null);
 }
 
 function isSacrificeMove(record, evalAfter) {
@@ -1847,7 +1983,7 @@ function isSacrificeMove(record, evalAfter) {
     return false;
 }
 
-function classifyMove(record, evalBefore, evalAfter) {
+function classifyMove(record, evalBefore, evalAfter, isBook = false) {
     let scoreBefore = 0;
     if (evalBefore.mate !== null) {
         scoreBefore = evalBefore.mate > 0 ? 10000 : -10000;
@@ -1869,7 +2005,9 @@ function classifyMove(record, evalBefore, evalAfter) {
 
     let classification = 'good';
 
-    if (isBest) {
+    if (isBook && drop <= 120) {
+        classification = 'book';
+    } else if (isBest) {
         if (isSacrifice && scoreAfter >= 150) {
             classification = 'brilliant';
         } else if (drop < -30 || (scoreBefore < -60 && scoreAfter > 40) || (evalAfter.mate !== null && evalAfter.mate < 0)) {
@@ -1901,6 +2039,7 @@ function classifyMove(record, evalBefore, evalAfter) {
 
 function getClassificationSymbol(classification) {
     switch(classification) {
+        case 'book': return '📖';
         case 'brilliant': return '!!';
         case 'great': return '!';
         case 'best': return '★';
@@ -1913,6 +2052,8 @@ function getClassificationSymbol(classification) {
 }
 
 async function analyzePlayerMoveLive(record) {
+    const requestSeq = ++liveAnalysisSeq;
+
     let box = document.getElementById('liveAnalysisBox');
     let badge = document.getElementById('liveMoveBadge');
     let textEl = document.getElementById('liveFeedbackText');
@@ -1926,18 +2067,25 @@ async function analyzePlayerMoveLive(record) {
     if (textEl) textEl.innerText = 'Stockfish coach is analyzing your move...';
     if (blunderAct) blunderAct.classList.add('hidden');
 
-    const evalBefore = await evaluatePositionCached(record.fenBefore, 350);
-    const evalAfter = await evaluatePositionCached(record.fenAfter, 350);
+    let sanHistory = gameMovesRecord.slice(0, record.index + 1).map(r => r.san || r.moveStr);
+    let isBook = (typeof isBookMoveAtIndex === 'function') ? isBookMoveAtIndex(sanHistory, record.index) : false;
 
-    const analysis = classifyMove(record, evalBefore, evalAfter);
+    const evalBefore = await evaluatePositionCached(record.fenBefore, 350);
+    if (requestSeq !== liveAnalysisSeq) return;
+    const evalAfter = await evaluatePositionCached(record.fenAfter, 350);
+    if (requestSeq !== liveAnalysisSeq) return;
+
+    const analysis = classifyMove(record, evalBefore, evalAfter, isBook);
     record.analysis = analysis;
 
     updateLiveAnalysisUI(record, analysis);
 
-    // Add badge on square
-    activeSquareBadges[`${record.tr},${record.tc}`] = {
-        classification: analysis.classification,
-        symbol: getClassificationSymbol(analysis.classification)
+    // Show only the latest move's badge on the board
+    activeSquareBadges = {
+        [`${record.tr},${record.tc}`]: {
+            classification: analysis.classification,
+            symbol: getClassificationSymbol(analysis.classification)
+        }
     };
     renderBoard();
 }
@@ -1974,7 +2122,14 @@ function updateLiveAnalysisUI(record, analysis) {
         turn: record.turn
     };
 
-    if (c === 'blunder') {
+    if (c === 'book') {
+        let op = getCurrentOpeningInfo();
+        let opLabel = op ? ` (${op.name})` : '';
+        if (textEl) {
+            textEl.innerHTML = `<strong>📖 Book Move:</strong> Standard opening theory move!${opLabel}`;
+        }
+        if (blunderAct) blunderAct.classList.add('hidden');
+    } else if (c === 'blunder') {
         if (textEl) {
             textEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Eval drop hua (${(Math.abs(analysis.drop) / 100).toFixed(1)} pawns). Behtar move tha: <strong>${bestSan}</strong>`;
         }
@@ -2267,12 +2422,25 @@ async function runFullGameReview() {
     let progressBar = document.getElementById('analysisProgressBar');
 
     let totalMoves = gameMovesRecord.length;
-    let counts = { brilliant: 0, great: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+    let sanHistory = gameMovesRecord.map(r => r.san || r.moveStr);
+    let counts = { book: 0, brilliant: 0, great: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
     let whiteAccSum = 0, whiteCount = 0;
     let blackAccSum = 0, blackCount = 0;
 
+    let opening = getCurrentOpeningInfo();
+    let revOpEl = document.getElementById('reviewOpeningBadge');
+    if (revOpEl) {
+        if (opening) {
+            revOpEl.innerText = `📖 ${opening.eco}: ${opening.name}`;
+            revOpEl.classList.remove('hidden');
+        } else {
+            revOpEl.classList.add('hidden');
+        }
+    }
+
     for (let i = 0; i < totalMoves; i++) {
         let rec = gameMovesRecord[i];
+        let isBook = (typeof isBookMoveAtIndex === 'function') ? isBookMoveAtIndex(sanHistory, i) : false;
 
         if (progressText) progressText.innerText = `Stockfish is reviewing move ${i + 1} of ${totalMoves}...`;
         if (progressBar) progressBar.style.width = `${Math.round(((i + 1) / totalMoves) * 100)}%`;
@@ -2280,13 +2448,15 @@ async function runFullGameReview() {
         if (!rec.analysis) {
             const evalBefore = await evaluatePositionCached(rec.fenBefore, 250);
             const evalAfter = await evaluatePositionCached(rec.fenAfter, 250);
-            rec.analysis = classifyMove(rec, evalBefore, evalAfter);
+            rec.analysis = classifyMove(rec, evalBefore, evalAfter, isBook);
+        } else if (isBook && rec.analysis.drop <= 120) {
+            rec.analysis.classification = 'book';
         }
 
         let c = rec.analysis.classification;
         counts[c] = (counts[c] || 0) + 1;
 
-        let moveAcc = Math.max(0, Math.min(100, 100 - (Math.max(0, rec.analysis.drop) * 0.25)));
+        let moveAcc = c === 'book' ? 100 : Math.max(0, Math.min(100, 100 - (Math.max(0, rec.analysis.drop) * 0.25)));
         if (rec.turn === 'white') {
             whiteAccSum += moveAcc;
             whiteCount++;
@@ -2310,6 +2480,7 @@ async function runFullGameReview() {
     if (whiteAccEl) whiteAccEl.innerText = `${whiteAcc}%`;
     if (blackAccEl) blackAccEl.innerText = `${blackAcc}%`;
 
+    let elBook = document.getElementById('sumBookCount'); if (elBook) elBook.innerText = counts.book || 0;
     let elB = document.getElementById('sumBrilliantCount'); if (elB) elB.innerText = counts.brilliant || 0;
     let elG = document.getElementById('sumGreatCount'); if (elG) elG.innerText = counts.great || 0;
     let elBest = document.getElementById('sumBestCount'); if (elBest) elBest.innerText = counts.best || 0;
@@ -2337,7 +2508,7 @@ function displayReviewStep(index) {
     let blunderActEl = document.getElementById('reviewStepBlunderAction');
     let indexTextEl = document.getElementById('reviewStepIndexText');
 
-    let playedSan = uciToSanReadable(rec.uci, rec.boardBefore);
+    let playedSan = rec.san || uciToSanReadable(rec.uci, rec.boardBefore);
     let bestSan = rec.analysis ? uciToSanReadable(rec.analysis.bestMove, rec.boardBefore) : '';
 
     if (titleEl) titleEl.innerText = `Move ${rec.moveNumber} (${rec.turn.toUpperCase()}): ${playedSan}`;
@@ -2350,7 +2521,9 @@ function displayReviewStep(index) {
             badgeEl.innerText = `${getClassificationSymbol(c)} ${c.toUpperCase()}`;
         }
 
-        if (c === 'blunder') {
+        if (c === 'book') {
+            if (commentEl) commentEl.innerHTML = `<strong>📖 Book Move:</strong> Standard opening theory move!`;
+        } else if (c === 'blunder') {
             if (commentEl) commentEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Iske badle best move tha: <strong>${bestSan}</strong>`;
         } else if (c === 'inaccuracy') {
             if (commentEl) commentEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Kamzor move. Behtar tha: <strong>${bestSan}</strong>`;

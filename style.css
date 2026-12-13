@@ -1029,6 +1029,45 @@ body {
     max-width: 460px;
 }
 
+/* Live Opening Banner above the board */
+.opening-banner {
+    width: min(94vw, 440px, calc(100dvh - 252px));
+    background: linear-gradient(90deg, #2a2620 0%, #23201b 100%);
+    border: 1px solid #3f3a31;
+    border-left: 3px solid #c59b6d;
+    border-radius: 6px;
+    padding: 5px 10px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 0.78rem;
+    color: #efefe9;
+    box-sizing: border-box;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
+}
+.opening-icon {
+    font-size: 0.9rem;
+    flex-shrink: 0;
+}
+.opening-eco {
+    background: rgba(197, 155, 109, 0.22);
+    color: #e6c196;
+    border: 1px solid rgba(197, 155, 109, 0.45);
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 0.4px;
+    flex-shrink: 0;
+}
+.opening-name {
+    font-weight: 600;
+    color: #f3ede2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* Dynamic Chessboard Size - Adapts directly to mobile screen width and height */
 #chessboard, #board, .chessboard {
     display: grid;
@@ -1036,8 +1075,8 @@ body {
     grid-template-rows: repeat(8, 1fr);
     
     /* Responsive sizing formula: never exceeds 94vw and never exceeds vertical space */
-    width: min(94vw, 440px, calc(100dvh - 220px));
-    height: min(94vw, 440px, calc(100dvh - 220px));
+    width: min(94vw, 440px, calc(100dvh - 252px));
+    height: min(94vw, 440px, calc(100dvh - 252px));
     aspect-ratio: 1 / 1;
     
     border-radius: 4px;
@@ -1059,7 +1098,7 @@ body {
     padding: 6px 12px;
     border-radius: 6px;
     border: 1px solid var(--border-color);
-    width: min(94vw, 440px, calc(100dvh - 220px));
+    width: min(94vw, 440px, calc(100dvh - 252px));
     min-height: 40px;
     box-sizing: border-box;
 }
@@ -1560,6 +1599,11 @@ body {
 }
 
 .classification-pill.waiting { background: #42403c; color: #aaa; }
+.classification-pill.book {
+    background: #a88865;
+    color: #fff;
+    box-shadow: 0 0 8px rgba(168, 136, 101, 0.45);
+}
 .classification-pill.brilliant {
     background: #00bcd4;
     color: #fff;
@@ -1672,8 +1716,10 @@ body {
 .square-eval-badge.blunder { background: #e53935; }
 .square-eval-badge.mistake { background: #fb8c00; }
 .square-eval-badge.inaccuracy { background: #fdd835; color: #111; }
+.square-eval-badge.good { background: #7cb342; }
 .square-eval-badge.best { background: #43a047; }
 .square-eval-badge.great { background: #1e88e5; }
+.square-eval-badge.book { background: #a88865; font-size: 11px; }
 .square-eval-badge.brilliant { background: #00bcd4; box-shadow: 0 0 8px #00e5ff; }
 
 /* Square highlights on board */
@@ -1978,7 +2024,20 @@ body {
 .sum-row.best span:last-child { color: #66bb6a; }
 .sum-row.great span:last-child { color: #42a5f5; }
 .sum-row.brilliant span:last-child { color: #26c6da; }
+.sum-row.book span:last-child { color: #d5b895; }
 .sum-icon { margin-right: 6px; }
+
+.review-opening-pill {
+    display: inline-block;
+    margin-top: 6px;
+    padding: 3px 9px;
+    border-radius: 12px;
+    background: rgba(168, 136, 101, 0.2);
+    border: 1px solid rgba(168, 136, 101, 0.45);
+    color: #e6c196;
+    font-size: 0.76rem;
+    font-weight: 700;
+}
 
 .review-navigator-box {
     background: #25221e;
