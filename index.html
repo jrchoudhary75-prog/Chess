@@ -261,6 +261,7 @@
         <span>♟️</span> Chess Arena
       </div>
       <div class="profile-info">
+        <span id="networkPingBadge" class="ping-pill" title="Server Latency">📶 --ms</span>
         <button id="btn-sound-toggle" onclick="toggleAudio()" class="btn-nav-audio" title="Toggle Sound">🔊</button>
         <span class="online-dot" title="Online"></span>
         <img id="user-avatar" class="avatar" src="" alt="Profile">
@@ -446,8 +447,14 @@
                   <div id="opponent-clock" class="chess-clock">05:00</div>
               </div>
 
-              <!-- Responsive Chessboard -->
-              <div id="board" class="chessboard"></div>
+              <!-- Responsive Chessboard + Eval Bar -->
+              <div class="board-with-eval">
+                  <div id="evalBar" class="eval-bar hidden" title="Position Evaluation">
+                      <div id="evalBarBlack" class="eval-bar-black" style="height: 50%;"></div>
+                      <span id="evalBarLabel" class="eval-bar-label">0.0</span>
+                  </div>
+                  <div id="board" class="chessboard"></div>
+              </div>
 
               <!-- Bottom User HUD -->
               <div class="player-hud" id="user-hud">
@@ -464,7 +471,7 @@
           <!-- Sidebar / Mobile Controls Panel -->
           <div class="sidebar">
               <div class="sidebar-header">
-                  <h3>Game Arena</h3>
+                  <h3 id="sidebarTitle">Game Arena</h3>
                   <span class="status-badge" id="game-status">Turn: White</span>
               </div>
 
@@ -479,11 +486,75 @@
                   </div>
                   <div id="liveFeedbackText" class="analysis-feedback-text">Play a move to see live analysis</div>
                   <div id="liveBlunderAction" class="blunder-action-row hidden">
-                      <button type="button" id="btnLiveWhyMove" class="btn-why-blunder" onclick="openWhyBlunderModal()">❓ Kyu Inaccuracy/Blunder hai? (Reason & Better Move)</button>
+                      <button type="button" id="btnLiveWhyMove" class="btn-why-blunder" onclick="openWhyBlunderModal()">🔍 Detail Analysis</button>
                   </div>
               </div>
 
-              <!-- Move Notation History -->
+              <!-- On-Board Post-Game Match Review Panel (Board stays visible!) -->
+              <div id="onBoardReviewPanel" class="onboard-review-panel hidden">
+                  <div class="onboard-review-top">
+                      <span class="onboard-review-title">🔍 On-Board Review</span>
+                      <button type="button" onclick="closeGameAnalysisModal()" class="btn-exit-review" title="Exit Review">✕ Exit</button>
+                  </div>
+
+                  <!-- Loading Progress -->
+                  <div id="analysisLoadingState" class="onboard-review-loading">
+                      <div class="analysis-spinner small"></div>
+                      <div id="analysisProgressText" class="onboard-progress-text">Analyzing moves (0/0)...</div>
+                      <div class="progress-bar-bg">
+                          <div id="analysisProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
+                      </div>
+                  </div>
+
+                  <!-- Results inside Sidebar alongside Board -->
+                  <div id="analysisResultsState" class="hidden">
+                      <div class="accuracy-row compact">
+                          <div class="accuracy-card white-player">
+                              <span class="player-color-dot white"></span>
+                              <span class="player-title" id="reviewWhiteName">White</span>
+                              <span class="accuracy-val" id="reviewWhiteAcc">--%</span>
+                          </div>
+                          <div class="accuracy-card black-player">
+                              <span class="player-color-dot black"></span>
+                              <span class="player-title" id="reviewBlackName">Black</span>
+                              <span class="accuracy-val" id="reviewBlackAcc">--%</span>
+                          </div>
+                      </div>
+
+                      <div class="review-pills-compact">
+                          <span class="rev-chip book" title="Book">📖 <b id="sumBookCount">0</b></span>
+                          <span class="rev-chip brilliant" title="Brilliant">💎 <b id="sumBrilliantCount">0</b></span>
+                          <span class="rev-chip great" title="Great">🎯 <b id="sumGreatCount">0</b></span>
+                          <span class="rev-chip best" title="Best">⭐ <b id="sumBestCount">0</b></span>
+                          <span class="rev-chip inaccuracy" title="Inaccuracy">⚠️ <b id="sumInaccuracyCount">0</b></span>
+                          <span class="rev-chip mistake" title="Mistake">❓ <b id="sumMistakeCount">0</b></span>
+                          <span class="rev-chip blunder" title="Blunder">💥 <b id="sumBlunderCount">0</b></span>
+                      </div>
+
+                      <div class="review-navigator-box compact">
+                          <div class="review-step-header">
+                              <span id="reviewStepMoveTitle" style="font-weight: 700; font-size: 0.85rem;">Move 1: e4</span>
+                              <span id="reviewStepEval" class="eval-badge">0.0</span>
+                          </div>
+                          <div style="margin-bottom: 5px;">
+                              <span id="reviewStepBadge" class="classification-pill best">★ Best</span>
+                          </div>
+                          <div id="reviewStepComment" class="review-step-comment">Select any move to inspect on board.</div>
+                          <div id="reviewStepBlunderAction" style="margin-top: 6px;">
+                              <button type="button" onclick="reviewStepWhyBlunder()" id="btnReviewWhyMove" class="btn-why-blunder small">🔍 Is Move ko Detail me Analyse Karein</button>
+                          </div>
+                          <div class="review-step-controls">
+                              <button type="button" onclick="reviewStepFirst()" class="btn-step" title="First">⏮</button>
+                              <button type="button" onclick="reviewStepPrev()" class="btn-step" title="Previous">◀</button>
+                              <span id="reviewStepIndexText">1 / 1</span>
+                              <button type="button" onclick="reviewStepNext()" class="btn-step" title="Next">▶</button>
+                              <button type="button" onclick="reviewStepLast()" class="btn-step" title="Last">⏭</button>
+                          </div>
+                      </div>
+                  </div>
+              </div>
+
+              <!-- Move Notation History (Clickable in Review Mode!) -->
               <div class="move-history-container">
                   <div class="move-list" id="move-history">
                       <!-- Moves logged by game.js -->
@@ -494,7 +565,7 @@
               <div class="control-panel">
                   <button onclick="requestHint()" id="btn-hint" class="btn-ctrl" title="Get Hint">💡 Hint</button>
                   <button onclick="undoMove()" id="btn-undo" class="btn-ctrl" title="Takeback">⟲ Undo</button>
-                  <button onclick="resignGame()" class="btn-ctrl danger" title="Resign Match">🏳️ Resign</button>
+                  <button onclick="resignGame()" id="btn-resign" class="btn-ctrl danger" title="Resign Match">🏳️ Resign</button>
                   <button onclick="backToLobby()" class="btn-ctrl" title="Return to Lobby">🔙 Lobby</button>
                   <button onclick="startPostGameReview()" id="btn-arena-analyse" class="btn-ctrl btn-analyse-highlight hidden" title="Analyse Match">🔍 Review</button>
               </div>
@@ -619,20 +690,21 @@
     </div>
   </div>
 
-  <!-- Why This Blunder / Inaccuracy Explanation Modal -->
+  <!-- Detailed Move Analysis Modal (Works for Blunder, Inaccuracy, Mistake, Best, Great, Brilliant, Book) -->
   <div id="blunderExplModal" class="modal-overlay hidden">
     <div class="modal-box blunder-modal-box" id="blunderModalBox">
       <div class="blunder-header">
         <div class="blunder-icon" id="moveExplIcon">💥</div>
-        <div>
-          <h2 id="moveExplTitle">Blunder Explanation</h2>
-          <div class="blunder-subtitle" id="blunderSubTitle">Why is this move a blunder? (Kyu blunder hai?)</div>
+        <div style="flex: 1;">
+          <h2 id="moveExplTitle">Move Analysis</h2>
+          <div class="blunder-subtitle" id="blunderSubTitle">Detailed engine explanation</div>
         </div>
+        <span id="explEvalChange" class="eval-badge" style="font-size: 0.78rem;">0.0 ➔ 0.0</span>
       </div>
 
       <div class="blunder-comparison">
         <div class="comparison-card played" id="explPlayedCard">
-          <div class="card-label">Your Move (Aapka Move)</div>
+          <div class="card-label">Played Move (Khela Gaya Move)</div>
           <div class="card-move" id="blunderPlayedMove">--</div>
           <div class="card-badge blunder" id="explPlayedBadge">?? Blunder</div>
         </div>
@@ -645,7 +717,7 @@
       </div>
 
       <div class="blunder-explanation-card" id="explReasonCard">
-        <div class="explanation-title" id="explWhyTitle">⚠️ Kyu Galti / Inaccuracy Hai? (Reason):</div>
+        <div class="explanation-title" id="explWhyTitle">⚠️ Move Breakdown (Reason):</div>
         <p id="blunderReasonText" class="explanation-body">Analyzing tactical reason...</p>
         
         <div class="explanation-title" id="explBetterTitle" style="color: #66bb6a; margin-top: 10px;">⭐ Behtar Chaal Kyu Acchi Hai? (Better Move Advantage):</div>
@@ -655,88 +727,16 @@
           <span class="punish-label" id="punishBoxLabel">Opponent's Reply / Threat:</span>
           <span id="blunderPunishMove" class="punish-move">--</span>
         </div>
+
+        <div class="pv-line-box hidden" id="explPvBox">
+          <span class="pv-label">Engine Top Line:</span>
+          <span id="explPvLine" class="pv-moves">--</span>
+        </div>
       </div>
 
       <div class="modal-actions">
         <button onclick="highlightBlunderOnBoard()" class="btn-action" style="background: #e65100;" id="btnShowOnBoard">🎯 Show on Board (Board Par Dekhein)</button>
         <button onclick="closeBlunderModal()" class="btn-action btn-secondary">Close</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Full Game Match Review / Post-Game Analysis Modal -->
-  <div id="gameAnalysisModal" class="modal-overlay hidden">
-    <div class="modal-box review-modal-box">
-      <div class="review-header">
-        <div>
-          <h2>🔍 Match Analysis & Review</h2>
-          <div class="review-subtitle">Stockfish 16 Engine Deep Analysis</div>
-          <div id="reviewOpeningBadge" class="review-opening-pill hidden">📖 Starting Position</div>
-        </div>
-        <button onclick="closeGameAnalysisModal()" class="modal-close-x">&times;</button>
-      </div>
-
-      <!-- Analysis Loading State -->
-      <div id="analysisLoadingState" class="analysis-loading-box">
-        <div class="analysis-spinner"></div>
-        <p id="analysisProgressText">Stockfish is reviewing match moves (0/0)...</p>
-        <div class="progress-bar-bg">
-          <div id="analysisProgressBar" class="progress-bar-fill" style="width: 0%;"></div>
-        </div>
-      </div>
-
-      <!-- Analysis Results View -->
-      <div id="analysisResultsState" class="hidden">
-        <!-- Accuracy Overview -->
-        <div class="accuracy-row">
-          <div class="accuracy-card white-player">
-            <div class="player-color-dot white"></div>
-            <div class="player-title" id="reviewWhiteName">White</div>
-            <div class="accuracy-val" id="reviewWhiteAcc">--%</div>
-            <div class="accuracy-lbl">Accuracy</div>
-          </div>
-          <div class="accuracy-card black-player">
-            <div class="player-color-dot black"></div>
-            <div class="player-title" id="reviewBlackName">Black</div>
-            <div class="accuracy-val" id="reviewBlackAcc">--%</div>
-            <div class="accuracy-lbl">Accuracy</div>
-          </div>
-        </div>
-
-        <!-- Breakdown counters (Book, Brilliant, Great, Best, Inaccuracies, Mistakes, Blunders) -->
-        <div class="classification-summary-grid">
-          <div class="sum-row book"><span class="sum-icon">📖</span><span>Book (📖)</span><span id="sumBookCount">0</span></div>
-          <div class="sum-row brilliant"><span class="sum-icon">💎</span><span>Brilliant (!!)</span><span id="sumBrilliantCount">0</span></div>
-          <div class="sum-row great"><span class="sum-icon">🎯</span><span>Great (!)</span><span id="sumGreatCount">0</span></div>
-          <div class="sum-row best"><span class="sum-icon">⭐</span><span>Best (★)</span><span id="sumBestCount">0</span></div>
-          <div class="sum-row inaccuracy"><span class="sum-icon">⚠️</span><span>Inaccuracies (?!)</span><span id="sumInaccuracyCount">0</span></div>
-          <div class="sum-row mistake"><span class="sum-icon">❓</span><span>Mistakes (?)</span><span id="sumMistakeCount">0</span></div>
-          <div class="sum-row blunder"><span class="sum-icon">💥</span><span>Blunders (??)</span><span id="sumBlunderCount">0</span></div>
-        </div>
-
-        <!-- Step-by-Step Move Review Navigator -->
-        <div class="review-navigator-box">
-          <div class="review-step-header">
-            <span id="reviewStepMoveTitle" style="font-weight: 700;">Move 1: e4</span>
-            <span id="reviewStepBadge" class="classification-pill best">★ Best</span>
-          </div>
-          <div id="reviewStepComment" class="review-step-comment">Analyzing move...</div>
-          <div id="reviewStepBlunderAction" class="hidden" style="margin-top: 8px;">
-            <button onclick="reviewStepWhyBlunder()" id="btnReviewWhyMove" class="btn-why-blunder small">❓ Kyu Inaccuracy/Blunder hai? (Reason & Better Move)</button>
-          </div>
-          <div class="review-step-controls">
-            <button onclick="reviewStepFirst()" class="btn-step" title="Start">⏮</button>
-            <button onclick="reviewStepPrev()" class="btn-step" title="Previous">◀ Previous</button>
-            <span id="reviewStepIndexText">1 / 1</span>
-            <button onclick="reviewStepNext()" class="btn-step" title="Next">Next ▶</button>
-            <button onclick="reviewStepLast()" class="btn-step" title="End">⏭</button>
-          </div>
-        </div>
-
-      </div>
-
-      <div class="modal-actions" style="margin-top: 14px;">
-        <button onclick="closeGameAnalysisModal()" class="btn-action btn-secondary">Close Review</button>
       </div>
     </div>
   </div>

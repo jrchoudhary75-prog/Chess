@@ -221,6 +221,21 @@ body {
 /* -----------------------------------------
    LOBBY SCREEN (MOBILE OPTIMIZED)
 ----------------------------------------- */
+.ping-pill {
+    font-size: 0.72rem;
+    font-weight: 700;
+    padding: 3px 7px;
+    border-radius: 12px;
+    background: #2b2926;
+    border: 1px solid #484541;
+    color: #bbb;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.ping-pill.good { color: #4ade80; border-color: rgba(74, 222, 128, 0.4); background: rgba(74, 222, 128, 0.12); }
+.ping-pill.med { color: #facc15; border-color: rgba(250, 204, 21, 0.4); background: rgba(250, 204, 21, 0.12); }
+.ping-pill.bad { color: #f87171; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.12); }
+
 .btn-nav-audio {
     background: #363431;
     border: 1px solid #484541;
@@ -1068,6 +1083,52 @@ body {
     text-overflow: ellipsis;
 }
 
+/* Board + Evaluation Bar Wrapper */
+.board-with-eval {
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+    gap: 6px;
+    width: min(94vw, 446px, calc(100dvh - 246px));
+}
+
+.eval-bar {
+    width: 14px;
+    background: #efefe9;
+    border: 1px solid #484541;
+    border-radius: 4px;
+    position: relative;
+    overflow: hidden;
+    flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+@media (min-width: 680px) {
+    .eval-bar {
+        width: 18px;
+    }
+}
+.eval-bar-black {
+    width: 100%;
+    background: #262421;
+    transition: height 0.35s ease;
+}
+.eval-bar-label {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    bottom: 4px;
+    font-size: 8px;
+    font-weight: 800;
+    color: #161512;
+    background: rgba(255, 255, 255, 0.78);
+    padding: 1px 2px;
+    border-radius: 2px;
+    pointer-events: none;
+    line-height: 1;
+}
+
 /* Dynamic Chessboard Size - Adapts directly to mobile screen width and height */
 #chessboard, #board, .chessboard {
     display: grid;
@@ -1075,11 +1136,11 @@ body {
     grid-template-rows: repeat(8, 1fr);
     
     /* Responsive sizing formula: never exceeds 94vw and never exceeds vertical space */
-    width: min(94vw, 440px, calc(100dvh - 252px));
-    height: min(94vw, 440px, calc(100dvh - 252px));
+    width: min(88vw, 424px, calc(100dvh - 252px));
+    height: min(88vw, 424px, calc(100dvh - 252px));
     aspect-ratio: 1 / 1;
     
-    border-radius: 4px;
+    border-radius: 6px;
     overflow: hidden;
     position: relative;
     box-shadow: 0 8px 24px rgba(0,0,0,0.6);
@@ -1087,6 +1148,15 @@ body {
     touch-action: manipulation;
     user-select: none;
     -webkit-user-select: none;
+}
+
+.board-arrow-overlay {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 8;
 }
 
 /* Player HUDs */
@@ -1178,8 +1248,8 @@ body {
 }
 
 .piece {
-    width: 86%;
-    height: 86%;
+    width: 82%;
+    height: 82%;
     user-select: none;
     pointer-events: none;
     z-index: 2;
@@ -1189,7 +1259,7 @@ body {
 /* Sidebar & Mobile Control Panel */
 .sidebar {
     width: 100%;
-    max-width: min(94vw, 440px, calc(100dvh - 220px));
+    max-width: min(94vw, 446px, calc(100dvh - 220px));
     display: flex;
     flex-direction: column;
     background: var(--bg-card);
@@ -1200,8 +1270,10 @@ body {
 
 @media (min-width: 820px) {
     .sidebar {
-        max-width: 260px;
-        height: 480px;
+        max-width: 280px;
+        min-height: 460px;
+        max-height: calc(100dvh - 90px);
+        overflow-y: auto;
     }
 }
 
@@ -1682,6 +1754,26 @@ body {
     color: #fff;
     box-shadow: 0 2px 8px rgba(229, 57, 53, 0.4);
 }
+.btn-why-blunder.brilliant {
+    background: linear-gradient(135deg, #0097a7, #00bcd4);
+    color: #fff;
+}
+.btn-why-blunder.great {
+    background: linear-gradient(135deg, #1565c0, #1e88e5);
+    color: #fff;
+}
+.btn-why-blunder.best {
+    background: linear-gradient(135deg, #2e7d32, #43a047);
+    color: #fff;
+}
+.btn-why-blunder.good {
+    background: linear-gradient(135deg, #558b2f, #7cb342);
+    color: #fff;
+}
+.btn-why-blunder.book {
+    background: linear-gradient(135deg, #795548, #a17c58);
+    color: #fff;
+}
 
 .btn-analyse-highlight {
     background: linear-gradient(135deg, #1976d2, #0d47a1) !important;
@@ -1689,28 +1781,175 @@ body {
     font-weight: 700 !important;
 }
 
-/* Square evaluation badges */
+/* On-Board Match Review Panel inside Sidebar */
+.onboard-review-panel {
+    background: #1c1a17;
+    border: 1px solid #3c3832;
+    border-radius: 8px;
+    padding: 9px 10px;
+    margin-bottom: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.onboard-review-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.onboard-review-title {
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: #64b5f6;
+}
+.btn-exit-review {
+    background: #363431;
+    color: #ddd;
+    border: 1px solid #4c4842;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+.btn-exit-review:hover {
+    background: #e53935;
+    color: #fff;
+    border-color: #e53935;
+}
+.onboard-review-loading {
+    text-align: center;
+    padding: 10px 4px;
+}
+.analysis-spinner.small {
+    width: 28px;
+    height: 28px;
+    border-width: 3px;
+    margin-bottom: 8px;
+}
+.onboard-progress-text {
+    font-size: 0.78rem;
+    color: #ccc;
+}
+.accuracy-row.compact {
+    gap: 8px;
+    margin-bottom: 8px;
+}
+.accuracy-row.compact .accuracy-card {
+    padding: 6px 8px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.accuracy-row.compact .player-color-dot {
+    position: static;
+    margin-right: 4px;
+}
+.accuracy-row.compact .player-title {
+    margin-bottom: 0;
+    font-size: 0.75rem;
+}
+.accuracy-row.compact .accuracy-val {
+    font-size: 1rem;
+}
+
+.review-pills-compact {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-bottom: 8px;
+}
+.rev-chip {
+    background: #282521;
+    border: 1px solid #38342f;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 0.72rem;
+    color: #ddd;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+}
+.review-navigator-box.compact {
+    padding: 8px;
+}
+
+/* Clickable move tokens in move history */
+.move-row-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px;
+    font-size: 0.82rem;
+}
+.move-num-lbl {
+    color: var(--text-muted);
+    min-width: 24px;
+    font-size: 0.76rem;
+}
+.move-token {
+    padding: 2px 6px;
+    border-radius: 4px;
+    cursor: pointer;
+    color: #e5e5e0;
+    transition: background 0.15s;
+}
+.move-token:hover {
+    background: #363431;
+}
+.move-token.active-review-move {
+    background: #1976d2;
+    color: #fff;
+    font-weight: 700;
+}
+
+.pv-line-box {
+    margin-top: 8px;
+    background: #1a1815;
+    border: 1px solid #353b31;
+    border-radius: 6px;
+    padding: 7px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+.pv-label {
+    font-size: 0.72rem;
+    color: #81c784;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+.pv-moves {
+    font-size: 0.84rem;
+    color: #e8f5e9;
+    font-family: monospace;
+    word-break: break-word;
+}
+
+/* Square evaluation badges (Crisp Chess.com-style corner placement) */
 .square-eval-badge {
     position: absolute;
     top: 2px;
     right: 2px;
-    width: 20px;
-    height: 20px;
+    width: clamp(16px, 3.8vw, 20px);
+    height: clamp(16px, 3.8vw, 20px);
     border-radius: 50%;
+    border: 1.5px solid rgba(18, 18, 18, 0.9);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 10px;
+    font-size: clamp(9px, 2.2vw, 11px);
     font-weight: 900;
+    line-height: 1;
     color: #fff;
     z-index: 12;
     pointer-events: none;
-    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.55);
-    animation: badgePop 0.22s ease-out;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.6);
+    animation: badgePop 0.2s ease-out;
 }
 @keyframes badgePop {
     0% { transform: scale(0); opacity: 0; }
-    80% { transform: scale(1.2); }
+    80% { transform: scale(1.16); }
     100% { transform: scale(1); opacity: 1; }
 }
 .square-eval-badge.blunder { background: #e53935; }
@@ -1719,7 +1958,7 @@ body {
 .square-eval-badge.good { background: #7cb342; }
 .square-eval-badge.best { background: #43a047; }
 .square-eval-badge.great { background: #1e88e5; }
-.square-eval-badge.book { background: #a88865; font-size: 11px; }
+.square-eval-badge.book { background: #a88865; font-size: clamp(9px, 2.2vw, 11px); }
 .square-eval-badge.brilliant { background: #00bcd4; box-shadow: 0 0 8px #00e5ff; }
 
 /* Square highlights on board */
@@ -1782,6 +2021,42 @@ body {
 }
 .blunder-modal-box.brilliant .blunder-explanation-card {
     border-left-color: #00bcd4;
+}
+.blunder-modal-box.great {
+    border-color: #1e88e5;
+}
+.blunder-modal-box.great .blunder-header h2 {
+    color: #64b5f6;
+}
+.blunder-modal-box.great .blunder-explanation-card {
+    border-left-color: #1e88e5;
+}
+.blunder-modal-box.best {
+    border-color: #43a047;
+}
+.blunder-modal-box.best .blunder-header h2 {
+    color: #81c784;
+}
+.blunder-modal-box.best .blunder-explanation-card {
+    border-left-color: #43a047;
+}
+.blunder-modal-box.good {
+    border-color: #7cb342;
+}
+.blunder-modal-box.good .blunder-header h2 {
+    color: #aed581;
+}
+.blunder-modal-box.good .blunder-explanation-card {
+    border-left-color: #7cb342;
+}
+.blunder-modal-box.book {
+    border-color: #a88865;
+}
+.blunder-modal-box.book .blunder-header h2 {
+    color: #e6c196;
+}
+.blunder-modal-box.book .blunder-explanation-card {
+    border-left-color: #a88865;
 }
 
 .blunder-header {
@@ -1850,6 +2125,10 @@ body {
 .card-badge.mistake { background: #fb8c00; color: #fff; }
 .card-badge.inaccuracy { background: #fdd835; color: #1a1710; }
 .card-badge.best { background: #43a047; color: #fff; }
+.card-badge.great { background: #1e88e5; color: #fff; }
+.card-badge.brilliant { background: #00bcd4; color: #fff; }
+.card-badge.good { background: #7cb342; color: #fff; }
+.card-badge.book { background: #a88865; color: #fff; }
 .comparison-arrow {
     font-size: 1.4rem;
     color: var(--text-muted);

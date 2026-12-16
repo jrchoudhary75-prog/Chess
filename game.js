@@ -1,5 +1,13 @@
-// Initialize Socket.io
-const socket = typeof io !== 'undefined' ? io() : null;
+// Initialize Socket.io (WebSocket-first for low mobile latency)
+const socket = typeof io !== 'undefined' ? io({
+    transports: ['websocket', 'polling'],
+    upgrade: true,
+    rememberUpgrade: true,
+    reconnectionDelay: 500,
+    reconnectionDelayMax: 3000
+}) : null;
+
+const isMobileViewport = (typeof window !== 'undefined') && (/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent) || window.innerWidth <= 768);
 
 let stockfish = null;
 let board = [];
@@ -50,10 +58,16 @@ let gameMovesRecord = [];
 let currentLiveBlunderData = null;
 let activeSquareBadges = {};
 let analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+let analysisArrows = [];
 let postGameReviewIndex = 0;
 let postGameAnalysisData = null;
+let isReviewMode = false;
+let preReviewBoardSnapshot = null;
 let liveAnalysisSeq = 0;
 let isSoundEnabled = true;
+let sharedAudioCtx = null;
+let latestOnlinePlayers = null;
+let pingMonitorInterval = null;
 const evalCache = new Map();
 
 function escapeHtml(str) {
@@ -66,11 +80,10 @@ function escapeHtml(str) {
         .replace(/'/g, '&#39;');
 }
 
-function initStockfish() {
-    initAnalysisEngine();
+function ensureBotEngine() {
+    if (stockfish) return stockfish;
     try {
-        stockfish = new Worker('stockfish.js'); 
-        
+        stockfish = new Worker('stockfish.js');
         stockfish.onmessage = function(event) {
             let data = event.data;
             if (typeof data === 'string' && data.includes('bestmove')) {
@@ -93,15 +106,53 @@ function initStockfish() {
         };
 
         stockfish.postMessage('uci');
+        stockfish.postMessage('setoption name Hash value 16');
     } catch(e) {
         console.warn('Stockfish Worker not supported or missing. Fallback active.');
         stockfish = null;
     }
+    return stockfish;
+}
+
+function initStockfish() {
+    // Lazy-loaded when entering Bot/Offline/Review modes to optimize mobile startup & online matches
+}
+
+function startPingMonitor() {
+    if (pingMonitorInterval) clearInterval(pingMonitorInterval);
+    const updatePingBadge = (ms) => {
+        const el = document.getElementById('networkPingBadge');
+        if (!el) return;
+        if (ms === null) {
+            el.className = 'ping-pill bad';
+            el.innerText = '📶 Offline';
+            return;
+        }
+        el.innerText = `📶 ${ms}ms`;
+        if (ms < 80) el.className = 'ping-pill good';
+        else if (ms < 180) el.className = 'ping-pill med';
+        else el.className = 'ping-pill bad';
+    };
+
+    const measure = () => {
+        if (!socket || !socket.connected) {
+            updatePingBadge(null);
+            return;
+        }
+        const t0 = Date.now();
+        socket.emit('ping-check', t0, () => {
+            const rtt = Math.max(1, Date.now() - t0);
+            updatePingBadge(rtt);
+        });
+    };
+
+    measure();
+    pingMonitorInterval = setInterval(measure, 5000);
 }
 
 window.onload = function() {
-    initStockfish();
     setupUI();
+    startPingMonitor();
 
     // Check if user is already saved in localStorage
     const savedUser = localStorage.getItem('chessUser');
@@ -196,6 +247,7 @@ window.startOfflineGame = function() {
     if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
     if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
 
+    ensureAnalysisEngine();
     startGame();
 };
 
@@ -279,6 +331,8 @@ window.playAgain = function() {
 
 window.goHome = function() {
     gameActive = false;
+    isReviewMode = false;
+    analysisArrows = [];
     stopClockTimer();
     if (gameMode === 'friend' && socket && myRoomId) {
         socket.emit('leave-game', { roomId: myRoomId });
@@ -287,6 +341,11 @@ window.goHome = function() {
 
     let goModal = document.getElementById('gameOverModal');
     if (goModal) goModal.classList.add('hidden');
+
+    let reviewPanel = document.getElementById('onBoardReviewPanel');
+    if (reviewPanel) reviewPanel.classList.add('hidden');
+    let evalBar = document.getElementById('evalBar');
+    if (evalBar) evalBar.classList.add('hidden');
     
     let gameContainer = document.getElementById('game-container');
     if (gameContainer) gameContainer.classList.add('hidden');
@@ -297,9 +356,14 @@ window.goHome = function() {
     // Re-enable hint and undo for future bot games
     const hintBtn = document.getElementById('btn-hint');
     const undoBtn = document.getElementById('btn-undo');
-    if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
-    if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
+    const resignBtn = document.getElementById('btn-resign');
+    if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; hintBtn.classList.remove('hidden'); }
+    if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; undoBtn.classList.remove('hidden'); }
+    if (resignBtn) { resignBtn.classList.remove('hidden'); }
 
+    if (latestOnlinePlayers) {
+        renderOnlinePlayers(latestOnlinePlayers);
+    }
     if (socket) {
         socket.emit('get-online-players');
     }
@@ -355,6 +419,8 @@ window.startSelectedBotGame = function() {
     if (hintBtn) { hintBtn.disabled = false; hintBtn.style.opacity = '1'; }
     if (undoBtn) { undoBtn.disabled = false; undoBtn.style.opacity = '1'; }
 
+    ensureBotEngine();
+    ensureAnalysisEngine();
     startGame();
 };
 
@@ -486,14 +552,31 @@ function startGame() {
     gameMovesRecord = [];
     activeSquareBadges = {};
     analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+    analysisArrows = [];
+    isReviewMode = false;
+    preReviewBoardSnapshot = null;
     currentLiveBlunderData = null;
     liveAnalysisSeq++;
 
     let liveBox = document.getElementById('liveAnalysisBox');
+    let reviewPanel = document.getElementById('onBoardReviewPanel');
+    let evalBar = document.getElementById('evalBar');
     let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
+    let sidebarTitle = document.getElementById('sidebarTitle');
     if (arenaAnalyseBtn) arenaAnalyseBtn.classList.add('hidden');
+    if (reviewPanel) reviewPanel.classList.add('hidden');
+    if (sidebarTitle) sidebarTitle.innerText = 'Game Arena';
+
+    const hintBtn = document.getElementById('btn-hint');
+    const undoBtn = document.getElementById('btn-undo');
+    const resignBtn = document.getElementById('btn-resign');
+    if (hintBtn) hintBtn.classList.remove('hidden');
+    if (undoBtn) undoBtn.classList.remove('hidden');
+    if (resignBtn) resignBtn.classList.remove('hidden');
 
     if (gameMode === 'bot' || gameMode === 'offline') {
+        if (evalBar) evalBar.classList.remove('hidden');
+        updateEvalBar(0, null);
         if (liveBox) {
             liveBox.classList.remove('hidden');
             let badge = document.getElementById('liveMoveBadge');
@@ -506,8 +589,9 @@ function startGame() {
             if (blunderAct) blunderAct.classList.add('hidden');
         }
     } else {
-        // Online match: hide live coach during match (fair play)
+        // Online match: hide live coach & eval bar during match (fair play)
         if (liveBox) liveBox.classList.add('hidden');
+        if (evalBar) evalBar.classList.add('hidden');
     }
 
     updateMoveHistoryDisplay();
@@ -523,26 +607,121 @@ function startGame() {
 function playSound(type) {
     if (!isSoundEnabled) return;
     try {
-        let ctx = new (window.AudioContext || window.webkitAudioContext)();
-        let osc = ctx.createOscillator();
-        let gain = ctx.createGain();
+        if (!sharedAudioCtx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (!AudioCtx) return;
+            sharedAudioCtx = new AudioCtx();
+        }
+        if (sharedAudioCtx.state === 'suspended') {
+            sharedAudioCtx.resume().catch(() => {});
+        }
+        let osc = sharedAudioCtx.createOscillator();
+        let gain = sharedAudioCtx.createGain();
         osc.connect(gain);
-        gain.connect(ctx.destination);
+        gain.connect(sharedAudioCtx.destination);
 
         if (type === 'move') {
-            osc.frequency.setValueAtTime(400, ctx.currentTime);
-            gain.gain.setValueAtTime(0.1, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+            osc.frequency.setValueAtTime(400, sharedAudioCtx.currentTime);
+            gain.gain.setValueAtTime(0.1, sharedAudioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.08);
             osc.start();
-            osc.stop(ctx.currentTime + 0.08);
+            osc.stop(sharedAudioCtx.currentTime + 0.08);
         } else if (type === 'capture') {
-            osc.frequency.setValueAtTime(600, ctx.currentTime);
-            gain.gain.setValueAtTime(0.15, ctx.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12);
+            osc.frequency.setValueAtTime(600, sharedAudioCtx.currentTime);
+            gain.gain.setValueAtTime(0.15, sharedAudioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, sharedAudioCtx.currentTime + 0.12);
             osc.start();
-            osc.stop(ctx.currentTime + 0.12);
+            osc.stop(sharedAudioCtx.currentTime + 0.12);
         }
     } catch(e) {}
+}
+
+function updateEvalBar(whiteCp, whiteMate) {
+    let barBlack = document.getElementById('evalBarBlack');
+    let labelEl = document.getElementById('evalBarLabel');
+    if (!barBlack || !labelEl) return;
+
+    let whitePct = 50;
+    let labelStr = '0.0';
+
+    if (whiteMate !== null && whiteMate !== undefined) {
+        if (whiteMate > 0) {
+            whitePct = 97;
+            labelStr = `M${whiteMate}`;
+        } else {
+            whitePct = 3;
+            labelStr = `-M${Math.abs(whiteMate)}`;
+        }
+    } else {
+        let cp = Number(whiteCp) || 0;
+        // Sigmoid mapping for balanced visual bar
+        let prob = 1 / (1 + Math.exp(-0.004 * cp));
+        whitePct = Math.max(4, Math.min(96, prob * 100));
+        labelStr = (cp >= 0 ? '+' : '') + (cp / 100).toFixed(1);
+    }
+
+    barBlack.style.height = `${(100 - whitePct).toFixed(1)}%`;
+    labelEl.innerText = labelStr;
+}
+
+function renderBoardArrows(boardEl) {
+    if (!boardEl || !analysisArrows || analysisArrows.length === 0) return;
+
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 800 800');
+    svg.setAttribute('class', 'board-arrow-overlay');
+
+    const defs = document.createElementNS(svgNS, 'defs');
+    analysisArrows.forEach((arr, idx) => {
+        const marker = document.createElementNS(svgNS, 'marker');
+        marker.setAttribute('id', `arrowhead-${idx}`);
+        marker.setAttribute('markerWidth', '5');
+        marker.setAttribute('markerHeight', '5');
+        marker.setAttribute('refX', '3.5');
+        marker.setAttribute('refY', '2.5');
+        marker.setAttribute('orient', 'auto');
+        const poly = document.createElementNS(svgNS, 'polygon');
+        poly.setAttribute('points', '0 0, 5 2.5, 0 5');
+        poly.setAttribute('fill', arr.color || 'rgba(67, 160, 71, 0.88)');
+        marker.appendChild(poly);
+        defs.appendChild(marker);
+    });
+    svg.appendChild(defs);
+
+    analysisArrows.forEach((arr, idx) => {
+        if (!arr || arr.sr < 0 || arr.tr < 0) return;
+        const dispSr = playerColor === 'white' ? arr.sr : 7 - arr.sr;
+        const dispSc = playerColor === 'white' ? arr.sc : 7 - arr.sc;
+        const dispTr = playerColor === 'white' ? arr.tr : 7 - arr.tr;
+        const dispTc = playerColor === 'white' ? arr.tc : 7 - arr.tc;
+
+        const x1 = dispSc * 100 + 50;
+        const y1 = dispSr * 100 + 50;
+        const x2 = dispTc * 100 + 50;
+        const y2 = dispTr * 100 + 50;
+
+        // Shorten end slightly so arrowhead sits cleanly inside destination square
+        const dx = x2 - x1;
+        const dy = y2 - y1;
+        const len = Math.hypot(dx, dy);
+        if (len < 10) return;
+        const ex = x2 - (dx / len) * 18;
+        const ey = y2 - (dy / len) * 18;
+
+        const line = document.createElementNS(svgNS, 'line');
+        line.setAttribute('x1', x1);
+        line.setAttribute('y1', y1);
+        line.setAttribute('x2', ex);
+        line.setAttribute('y2', ey);
+        line.setAttribute('stroke', arr.color || 'rgba(67, 160, 71, 0.88)');
+        line.setAttribute('stroke-width', '14');
+        line.setAttribute('stroke-linecap', 'round');
+        line.setAttribute('marker-end', `url(#arrowhead-${idx})`);
+        svg.appendChild(line);
+    });
+
+    boardEl.appendChild(svg);
 }
 
 function renderBoard() {
@@ -633,6 +812,7 @@ function renderBoard() {
             boardEl.appendChild(square);
         }
     }
+    renderBoardArrows(boardEl);
 }
 
 function getPieceImage(piece) {
@@ -835,8 +1015,9 @@ function executeMoveLogic(sr, sc, tr, tc) {
     // Update Live Opening Banner in both Online and Offline modes
     updateOpeningBanner();
 
-    // Reset temporary highlight indicators on new move
+    // Reset temporary highlight indicators & arrows on new move
     analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+    analysisArrows = [];
 
     // Live Move Analysis for Offline & Bot Match
     if ((gameMode === 'bot' && isPlayerMove) || gameMode === 'offline') {
@@ -846,6 +1027,13 @@ function executeMoveLogic(sr, sc, tr, tc) {
     }
 }
 
+window.onMoveHistoryClick = function(moveIdx) {
+    if (!isReviewMode) return;
+    if (moveIdx >= 0 && moveIdx < gameMovesRecord.length) {
+        displayReviewStep(moveIdx);
+    }
+};
+
 function updateMoveHistoryDisplay() {
     let listEl = document.getElementById('moveHistoryList') || document.getElementById('move-history');
     if (!listEl) return;
@@ -854,12 +1042,36 @@ function updateMoveHistoryDisplay() {
         let moveNum = Math.floor(i / 2) + 1;
         let whiteMove = historyLog[i] || '';
         let blackMove = historyLog[i + 1] || '';
+
         let div = document.createElement('div');
-        div.style.padding = '3px 0';
-        div.innerText = `${moveNum}. ${whiteMove}   ${blackMove}`;
+        div.className = 'move-row-line';
+
+        let numSpan = document.createElement('span');
+        numSpan.className = 'move-num-lbl';
+        numSpan.innerText = `${moveNum}.`;
+        div.appendChild(numSpan);
+
+        if (whiteMove) {
+            let wSpan = document.createElement('span');
+            wSpan.className = 'move-token' + (isReviewMode && postGameReviewIndex === i ? ' active-review-move' : '');
+            wSpan.innerText = whiteMove;
+            wSpan.onclick = () => onMoveHistoryClick(i);
+            div.appendChild(wSpan);
+        }
+
+        if (blackMove) {
+            let bSpan = document.createElement('span');
+            bSpan.className = 'move-token' + (isReviewMode && postGameReviewIndex === (i + 1) ? ' active-review-move' : '');
+            bSpan.innerText = blackMove;
+            bSpan.onclick = () => onMoveHistoryClick(i + 1);
+            div.appendChild(bSpan);
+        }
+
         listEl.appendChild(div);
     }
-    listEl.scrollTop = listEl.scrollHeight;
+    if (!isReviewMode) {
+        listEl.scrollTop = listEl.scrollHeight;
+    }
 }
 
 window.undoMove = function() {
@@ -888,6 +1100,7 @@ window.undoMove = function() {
     hintSquare = null;
     activeSquareBadges = {};
     analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+    analysisArrows = [];
     currentLiveBlunderData = null;
     liveAnalysisSeq++;
     let liveBlunderAct = document.getElementById('liveBlunderAction');
@@ -957,6 +1170,7 @@ window.requestHint = function() {
         alert("Hints are disabled in multiplayer matches.");
         return;
     }
+    ensureBotEngine();
     if (!stockfish || !gameActive || turn !== playerColor) return;
     isHintActive = true;
     let fen = getFen();
@@ -998,7 +1212,7 @@ function triggerFallbackBotMove() {
 
 function triggerBotMove() {
     if (!gameActive || gameMode !== 'bot') return;
-    
+    ensureBotEngine();
     if (!stockfish) {
         setTimeout(triggerFallbackBotMove, 300);
         return;
@@ -1406,8 +1620,14 @@ window.registerUserWithSocket = function(user) {
     }
 };
 
-// Render online players list in UI
+// Render online players list in UI (skipped while lobby is hidden to save mobile CPU)
 function renderOnlinePlayers(players) {
+    latestOnlinePlayers = players;
+    const lobbyEl = document.getElementById('lobby-section');
+    if (lobbyEl && lobbyEl.classList.contains('hidden')) {
+        return;
+    }
+
     const listEl = document.getElementById('onlinePlayersList');
     const countEl = document.getElementById('onlineCount');
     if (!listEl) return;
@@ -1792,7 +2012,8 @@ if (socket) {
    STOCKFISH MOVE ANALYSIS & COACH ENGINE
    ======================================================== */
 
-function initAnalysisEngine() {
+function ensureAnalysisEngine() {
+    if (analysisWorker) return analysisWorker;
     try {
         analysisWorker = new Worker('stockfish.js');
         analysisWorker.onmessage = function(event) {
@@ -1806,11 +2027,17 @@ function initAnalysisEngine() {
         };
         analysisWorker.postMessage('uci');
         analysisWorker.postMessage('setoption name Skill Level value 20');
+        analysisWorker.postMessage('setoption name Hash value 16');
         analysisWorker.postMessage('isready');
     } catch(e) {
         console.warn('Analysis Worker failed to init:', e);
         analysisWorker = null;
     }
+    return analysisWorker;
+}
+
+function initAnalysisEngine() {
+    return ensureAnalysisEngine();
 }
 
 function handleAnalysisEngineMessage(msg) {
@@ -1849,6 +2076,7 @@ function handleAnalysisEngineMessage(msg) {
 }
 
 function evaluatePosition(fen, movetime = 300) {
+    ensureAnalysisEngine();
     return new Promise((resolve) => {
         if (!analysisWorker) {
             return resolve({
@@ -2070,15 +2298,23 @@ async function analyzePlayerMoveLive(record) {
     let sanHistory = gameMovesRecord.slice(0, record.index + 1).map(r => r.san || r.moveStr);
     let isBook = (typeof isBookMoveAtIndex === 'function') ? isBookMoveAtIndex(sanHistory, record.index) : false;
 
-    const evalBefore = await evaluatePositionCached(record.fenBefore, 350);
+    const liveMoveTime = isMobileViewport ? 220 : 280;
+    const evalBefore = await evaluatePositionCached(record.fenBefore, liveMoveTime);
     if (requestSeq !== liveAnalysisSeq) return;
-    const evalAfter = await evaluatePositionCached(record.fenAfter, 350);
+    const evalAfter = await evaluatePositionCached(record.fenAfter, liveMoveTime);
     if (requestSeq !== liveAnalysisSeq) return;
 
     const analysis = classifyMove(record, evalBefore, evalAfter, isBook);
     record.analysis = analysis;
 
     updateLiveAnalysisUI(record, analysis);
+
+    // Update Eval Bar from White's perspective
+    let whiteCp = record.turn === 'white' ? analysis.scoreAfter : -analysis.scoreAfter;
+    let whiteMate = (analysis.mateAfter !== null && analysis.mateAfter !== undefined)
+        ? (record.turn === 'white' ? -analysis.mateAfter : analysis.mateAfter)
+        : null;
+    updateEvalBar(whiteCp, whiteMate);
 
     // Show only the latest move's badge on the board
     activeSquareBadges = {
@@ -2112,6 +2348,7 @@ function updateLiveAnalysisUI(record, analysis) {
         moveUci: record.uci,
         bestMoveUci: analysis.bestMove,
         punishMoveUci: analysis.punishMove,
+        pvAfter: analysis.pvAfter || [],
         boardBefore: record.boardBefore,
         boardAfter: record.boardAfter,
         classification: c,
@@ -2125,58 +2362,56 @@ function updateLiveAnalysisUI(record, analysis) {
     if (c === 'book') {
         let op = getCurrentOpeningInfo();
         let opLabel = op ? ` (${op.name})` : '';
-        if (textEl) {
-            textEl.innerHTML = `<strong>📖 Book Move:</strong> Standard opening theory move!${opLabel}`;
+        if (textEl) textEl.innerHTML = `<strong>📖 Book Move:</strong> Standard opening theory move!${opLabel}`;
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder book';
+            whyBtn.innerText = '🔍 Detail Analysis (Opening & Engine Line)';
         }
-        if (blunderAct) blunderAct.classList.add('hidden');
     } else if (c === 'blunder') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Eval drop hua (${(Math.abs(analysis.drop) / 100).toFixed(1)} pawns). Behtar move tha: <strong>${bestSan}</strong>`;
-        }
+        if (textEl) textEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Eval drop hua (${(Math.abs(analysis.drop) / 100).toFixed(1)} pawns). Behtar move tha: <strong>${bestSan}</strong>`;
         if (whyBtn) {
             whyBtn.className = 'btn-why-blunder blunder';
-            whyBtn.innerText = '💥 Kyu Blunder hai? (Reason & Better Move)';
+            whyBtn.innerText = '💥 Kyu Blunder hai? (Detail Analysis)';
         }
-        if (blunderAct) blunderAct.classList.remove('hidden');
     } else if (c === 'inaccuracy') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Ye move thodi kamzor hai. Iski jagah better move tha: <strong>${bestSan}</strong>`;
-        }
+        if (textEl) textEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Ye move thodi kamzor hai. Iski jagah better move tha: <strong>${bestSan}</strong>`;
         if (whyBtn) {
             whyBtn.className = 'btn-why-blunder inaccuracy';
-            whyBtn.innerText = '⚠️ Kyu Inaccuracy hai? (Reason & Better Move)';
+            whyBtn.innerText = '⚠️ Kyu Inaccuracy hai? (Detail Analysis)';
         }
-        if (blunderAct) blunderAct.classList.remove('hidden');
     } else if (c === 'mistake') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>❓ Mistake:</strong> Galti ho gayi! Behtar move tha: <strong>${bestSan}</strong>`;
-        }
+        if (textEl) textEl.innerHTML = `<strong>❓ Mistake:</strong> Galti ho gayi! Behtar move tha: <strong>${bestSan}</strong>`;
         if (whyBtn) {
             whyBtn.className = 'btn-why-blunder mistake';
-            whyBtn.innerText = '❓ Kyu Mistake hai? (Reason & Better Move)';
+            whyBtn.innerText = '❓ Kyu Mistake hai? (Detail Analysis)';
         }
-        if (blunderAct) blunderAct.classList.remove('hidden');
     } else if (c === 'great') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>🎯 Great Move:</strong> Bahut badiya chaal! Tough position me aapne sabse accurate move dhoondha.`;
+        if (textEl) textEl.innerHTML = `<strong>🎯 Great Move:</strong> Bahut badiya chaal! Tough position me aapne sabse accurate move dhoondha.`;
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder great';
+            whyBtn.innerText = '🔍 Detail Analysis (Move Breakdown)';
         }
-        if (blunderAct) blunderAct.classList.add('hidden');
     } else if (c === 'brilliant') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>💎 Brilliant (!!):</strong> Kamaal ka piece sacrifice aur zabardast tactical move!`;
+        if (textEl) textEl.innerHTML = `<strong>💎 Brilliant (!!):</strong> Kamaal ka piece sacrifice aur zabardast tactical move!`;
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder brilliant';
+            whyBtn.innerText = '🔍 Detail Analysis (Why Brilliant?)';
         }
-        if (blunderAct) blunderAct.classList.add('hidden');
     } else if (c === 'best') {
-        if (textEl) {
-            textEl.innerHTML = `<strong>⭐ Best Move:</strong> Engine ki number 1 choice! Bilkul sahi chaal.`;
+        if (textEl) textEl.innerHTML = `<strong>⭐ Best Move:</strong> Engine ki number 1 choice! Bilkul sahi chaal.`;
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder best';
+            whyBtn.innerText = '🔍 Detail Analysis (Engine Line)';
         }
-        if (blunderAct) blunderAct.classList.add('hidden');
     } else {
-        if (textEl) {
-            textEl.innerHTML = `<strong>✓ Good Move:</strong> Solid position banaye rakhi hai.`;
+        if (textEl) textEl.innerHTML = `<strong>✓ Good Move:</strong> Solid position banaye rakhi hai.`;
+        if (whyBtn) {
+            whyBtn.className = 'btn-why-blunder good';
+            whyBtn.innerText = '🔍 Detail Analysis (Better Move?)';
         }
-        if (blunderAct) blunderAct.classList.add('hidden');
     }
+
+    if (blunderAct) blunderAct.classList.remove('hidden');
 }
 
 function explainMoveDetails(moveData) {
@@ -2274,6 +2509,9 @@ function explainMoveDetails(moveData) {
     } else if (classification === 'best') {
         reasonHindi = `⭐ <strong>Best Move (★):</strong> Engine ki absolute #1 choice! Position bilkul solid aur mathematically best hai.`;
         betterReasonHindi = `Yehi sabse optimal play tha.`;
+    } else if (classification === 'book') {
+        reasonHindi = `📖 <strong>Book Move:</strong> Ye standard Grandmaster opening theory ka move hai jo opening principles (center control & development) follow karta hai.`;
+        betterReasonHindi = `Opening book theory me ye ek established main-line continuation hai.`;
     } else {
         reasonHindi = `✓ <strong>Good Move:</strong> Solid position banaye rakhi hai.`;
     }
@@ -2289,10 +2527,55 @@ function explainMoveDetails(moveData) {
         moveUci,
         bestMoveUci,
         punishMoveUci,
+        pvAfter: moveData.pvAfter || [],
+        scoreBefore: moveData.scoreBefore,
+        scoreAfter: moveData.scoreAfter,
+        boardAfter,
+        moveSr, moveSc,
         moveTr, moveTc,
+        bestSr, bestSc,
         bestTr, bestTc,
+        punishSr, punishSc,
         punishTr, punishTc
     };
+}
+
+function pvMovesToReadableSan(pvMoves, startBoard, maxPlies = 5) {
+    if (!Array.isArray(pvMoves) || pvMoves.length === 0 || !startBoard) return '';
+    let tempBoard = startBoard.map(r => r.slice());
+    let out = [];
+    let count = Math.min(maxPlies, pvMoves.length);
+    for (let i = 0; i < count; i++) {
+        let uci = pvMoves[i];
+        if (!uci || uci.length < 4) break;
+        let san = uciToSanReadable(uci, tempBoard);
+        if (!san) break;
+        out.push(san);
+
+        let sc = uci.charCodeAt(0) - 97;
+        let sr = 8 - parseInt(uci[1], 10);
+        let tc = uci.charCodeAt(2) - 97;
+        let tr = 8 - parseInt(uci[3], 10);
+        if (sr < 0 || sr > 7 || sc < 0 || sc > 7 || tr < 0 || tr > 7 || tc < 0 || tc > 7) break;
+
+        let p = tempBoard[sr][sc];
+        if (!p) break;
+        let pUpper = p.toUpperCase();
+        if (pUpper === 'K' && Math.abs(tc - sc) === 2) {
+            if (tc === 6) { tempBoard[tr][5] = tempBoard[tr][7]; tempBoard[tr][7] = ''; }
+            else if (tc === 2) { tempBoard[tr][3] = tempBoard[tr][0]; tempBoard[tr][0] = ''; }
+        }
+        if (pUpper === 'P' && sc !== tc && !tempBoard[tr][tc]) {
+            tempBoard[sr][tc] = '';
+        }
+        tempBoard[tr][tc] = p;
+        tempBoard[sr][sc] = '';
+        if (pUpper === 'P' && (tr === 0 || tr === 7)) {
+            let pr = uci.length > 4 ? uci[4].toUpperCase() : 'Q';
+            tempBoard[tr][tc] = (p === pUpper) ? pr : pr.toLowerCase();
+        }
+    }
+    return out.join(' → ');
 }
 
 function explainBlunderDetails(blunderData) {
@@ -2311,8 +2594,10 @@ window.openWhyBlunderModal = function(customBlunderData) {
     let iconEl = document.getElementById('moveExplIcon');
     let titleEl = document.getElementById('moveExplTitle');
     let subTitleEl = document.getElementById('blunderSubTitle');
+    let evalChangeEl = document.getElementById('explEvalChange');
 
     let playedEl = document.getElementById('blunderPlayedMove');
+    let playedCard = document.getElementById('explPlayedCard');
     let playedBadge = document.getElementById('explPlayedBadge');
     let bestEl = document.getElementById('blunderBestMove');
     let bestBadge = document.getElementById('explBetterBadge');
@@ -2322,9 +2607,20 @@ window.openWhyBlunderModal = function(customBlunderData) {
     let betterReasonEl = document.getElementById('explBetterReasonText');
     let punishEl = document.getElementById('blunderPunishMove');
     let punishLabel = document.getElementById('punishBoxLabel');
+    let pvBox = document.getElementById('explPvBox');
+    let pvLineEl = document.getElementById('explPvLine');
 
     if (modalBox) {
         modalBox.className = `modal-box blunder-modal-box ${expl.classification}`;
+    }
+    if (playedCard) {
+        playedCard.className = `comparison-card played ${expl.classification}`;
+    }
+
+    if (evalChangeEl) {
+        let sb = expl.scoreBefore !== undefined ? ((expl.scoreBefore >= 0 ? '+' : '') + (expl.scoreBefore / 100).toFixed(1)) : '0.0';
+        let sa = expl.scoreAfter !== undefined ? ((expl.scoreAfter >= 0 ? '+' : '') + (expl.scoreAfter / 100).toFixed(1)) : '0.0';
+        evalChangeEl.innerText = `${sb} ➔ ${sa}`;
     }
 
     let c = expl.classification;
@@ -2349,8 +2645,36 @@ window.openWhyBlunderModal = function(customBlunderData) {
         if (whyTitleEl) whyTitleEl.innerText = '❓ Kyu Mistake Hai? (Mistake Reason):';
         if (punishLabel) punishLabel.innerText = "Opponent's Punishment:";
         if (playedBadge) { playedBadge.className = 'card-badge mistake'; playedBadge.innerText = '? Mistake'; }
-    } else {
+    } else if (c === 'book') {
+        if (iconEl) iconEl.innerText = '📖';
+        if (titleEl) titleEl.innerText = 'Book Move Analysis';
+        if (subTitleEl) subTitleEl.innerText = 'Standard Opening Theory';
+        if (whyTitleEl) whyTitleEl.innerText = '📖 Opening Theory Note:';
+        if (punishLabel) punishLabel.innerText = "Expected Reply:";
+        if (playedBadge) { playedBadge.className = 'card-badge book'; playedBadge.innerText = '📖 Book'; }
+    } else if (c === 'brilliant') {
         if (iconEl) iconEl.innerText = '💎';
+        if (titleEl) titleEl.innerText = 'Brilliant Move Analysis';
+        if (subTitleEl) subTitleEl.innerText = 'Tactical Sacrifice Breakdown';
+        if (whyTitleEl) whyTitleEl.innerText = '💎 Why Brilliant:';
+        if (punishLabel) punishLabel.innerText = "Opponent's Best Reply:";
+        if (playedBadge) { playedBadge.className = 'card-badge brilliant'; playedBadge.innerText = '!! Brilliant'; }
+    } else if (c === 'great') {
+        if (iconEl) iconEl.innerText = '🎯';
+        if (titleEl) titleEl.innerText = 'Great Move Analysis';
+        if (subTitleEl) subTitleEl.innerText = 'Critical Decision Breakdown';
+        if (whyTitleEl) whyTitleEl.innerText = '🎯 Why Great:';
+        if (punishLabel) punishLabel.innerText = "Opponent's Reply:";
+        if (playedBadge) { playedBadge.className = 'card-badge great'; playedBadge.innerText = '! Great'; }
+    } else if (c === 'best') {
+        if (iconEl) iconEl.innerText = '⭐';
+        if (titleEl) titleEl.innerText = 'Best Move Analysis';
+        if (subTitleEl) subTitleEl.innerText = 'Engine #1 Choice';
+        if (whyTitleEl) whyTitleEl.innerText = '⭐ Engine Insight:';
+        if (punishLabel) punishLabel.innerText = "Opponent's Best Reply:";
+        if (playedBadge) { playedBadge.className = 'card-badge best'; playedBadge.innerText = '★ Best'; }
+    } else {
+        if (iconEl) iconEl.innerText = '✓';
         if (titleEl) titleEl.innerText = 'Move Analysis & Insight';
         if (subTitleEl) subTitleEl.innerText = 'Engine Tactical Evaluation';
         if (whyTitleEl) whyTitleEl.innerText = 'Move Insight:';
@@ -2365,6 +2689,16 @@ window.openWhyBlunderModal = function(customBlunderData) {
     if (reasonEl) reasonEl.innerHTML = expl.reasonHindi;
     if (betterReasonEl) betterReasonEl.innerHTML = expl.betterReasonHindi || 'Engine choice continuation.';
     if (punishEl) punishEl.innerText = expl.punishSan || 'Positional Advantage';
+
+    let pvSanStr = pvMovesToReadableSan(expl.pvAfter, expl.boardAfter, 5);
+    if (pvBox && pvLineEl) {
+        if (pvSanStr) {
+            pvLineEl.innerText = pvSanStr;
+            pvBox.classList.remove('hidden');
+        } else {
+            pvBox.classList.add('hidden');
+        }
+    }
 
     if (modal) modal.classList.remove('hidden');
 };
@@ -2388,6 +2722,22 @@ window.highlightBlunderOnBoard = function() {
         best: expl.bestTr >= 0 ? { row: expl.bestTr, col: expl.bestTc } : null
     };
 
+    analysisArrows = [];
+    if (expl.bestSr >= 0 && expl.bestTr >= 0) {
+        analysisArrows.push({
+            sr: expl.bestSr, sc: expl.bestSc,
+            tr: expl.bestTr, tc: expl.bestTc,
+            color: 'rgba(67, 160, 71, 0.88)'
+        });
+    }
+    if (expl.punishSr >= 0 && expl.punishTr >= 0) {
+        analysisArrows.push({
+            sr: expl.punishSr, sc: expl.punishSc,
+            tr: expl.punishTr, tc: expl.punishTc,
+            color: 'rgba(255, 152, 0, 0.85)'
+        });
+    }
+
     closeBlunderModal();
     renderBoard();
 };
@@ -2401,20 +2751,81 @@ window.startPostGameReview = async function() {
         return;
     }
 
-    let reviewModal = document.getElementById('gameAnalysisModal');
+    isReviewMode = true;
+    if (!preReviewBoardSnapshot) {
+        preReviewBoardSnapshot = board.map(r => r.slice());
+    }
+
+    let reviewPanel = document.getElementById('onBoardReviewPanel');
+    let liveBox = document.getElementById('liveAnalysisBox');
+    let evalBar = document.getElementById('evalBar');
+    let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
+    let sidebarTitle = document.getElementById('sidebarTitle');
     let loadingState = document.getElementById('analysisLoadingState');
     let resultsState = document.getElementById('analysisResultsState');
 
-    if (reviewModal) reviewModal.classList.remove('hidden');
+    if (liveBox) liveBox.classList.add('hidden');
+    if (arenaAnalyseBtn) arenaAnalyseBtn.classList.add('hidden');
+    if (evalBar) evalBar.classList.remove('hidden');
+    if (sidebarTitle) sidebarTitle.innerText = 'On-Board Analysis';
+
+    // Hide match action buttons during review so sidebar focuses on analysis
+    const hintBtn = document.getElementById('btn-hint');
+    const undoBtn = document.getElementById('btn-undo');
+    const resignBtn = document.getElementById('btn-resign');
+    if (hintBtn) hintBtn.classList.add('hidden');
+    if (undoBtn) undoBtn.classList.add('hidden');
+    if (resignBtn) resignBtn.classList.add('hidden');
+
+    if (reviewPanel) reviewPanel.classList.remove('hidden');
     if (loadingState) loadingState.classList.remove('hidden');
     if (resultsState) resultsState.classList.add('hidden');
 
+    ensureAnalysisEngine();
     await runFullGameReview();
 };
 
 window.closeGameAnalysisModal = function() {
-    let reviewModal = document.getElementById('gameAnalysisModal');
-    if (reviewModal) reviewModal.classList.add('hidden');
+    isReviewMode = false;
+    analysisArrows = [];
+    analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
+
+    let reviewPanel = document.getElementById('onBoardReviewPanel');
+    if (reviewPanel) reviewPanel.classList.add('hidden');
+
+    let sidebarTitle = document.getElementById('sidebarTitle');
+    if (sidebarTitle) sidebarTitle.innerText = 'Game Arena';
+
+    const hintBtn = document.getElementById('btn-hint');
+    const undoBtn = document.getElementById('btn-undo');
+    const resignBtn = document.getElementById('btn-resign');
+    if (hintBtn) hintBtn.classList.remove('hidden');
+    if (undoBtn) undoBtn.classList.remove('hidden');
+    if (resignBtn) resignBtn.classList.remove('hidden');
+
+    let arenaAnalyseBtn = document.getElementById('btn-arena-analyse');
+    if (arenaAnalyseBtn && gameMovesRecord.length > 0) {
+        arenaAnalyseBtn.classList.remove('hidden');
+    }
+
+    if (gameMode === 'friend') {
+        let evalBar = document.getElementById('evalBar');
+        if (evalBar) evalBar.classList.add('hidden');
+    } else {
+        let liveBox = document.getElementById('liveAnalysisBox');
+        if (liveBox) liveBox.classList.remove('hidden');
+    }
+
+    if (preReviewBoardSnapshot) {
+        board = preReviewBoardSnapshot.map(r => r.slice());
+        preReviewBoardSnapshot = null;
+    } else if (gameMovesRecord.length > 0) {
+        board = gameMovesRecord[gameMovesRecord.length - 1].boardAfter.map(r => r.slice());
+    }
+
+    activeSquareBadges = {};
+    updateMoveHistoryDisplay();
+    renderBoard();
 };
 
 async function runFullGameReview() {
@@ -2426,28 +2837,19 @@ async function runFullGameReview() {
     let counts = { book: 0, brilliant: 0, great: 0, best: 0, good: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
     let whiteAccSum = 0, whiteCount = 0;
     let blackAccSum = 0, blackCount = 0;
-
-    let opening = getCurrentOpeningInfo();
-    let revOpEl = document.getElementById('reviewOpeningBadge');
-    if (revOpEl) {
-        if (opening) {
-            revOpEl.innerText = `📖 ${opening.eco}: ${opening.name}`;
-            revOpEl.classList.remove('hidden');
-        } else {
-            revOpEl.classList.add('hidden');
-        }
-    }
+    const reviewMoveTime = isMobileViewport ? 140 : 180;
 
     for (let i = 0; i < totalMoves; i++) {
+        if (!isReviewMode) return;
         let rec = gameMovesRecord[i];
         let isBook = (typeof isBookMoveAtIndex === 'function') ? isBookMoveAtIndex(sanHistory, i) : false;
 
-        if (progressText) progressText.innerText = `Stockfish is reviewing move ${i + 1} of ${totalMoves}...`;
+        if (progressText) progressText.innerText = `Reviewing move ${i + 1} / ${totalMoves}...`;
         if (progressBar) progressBar.style.width = `${Math.round(((i + 1) / totalMoves) * 100)}%`;
 
         if (!rec.analysis) {
-            const evalBefore = await evaluatePositionCached(rec.fenBefore, 250);
-            const evalAfter = await evaluatePositionCached(rec.fenAfter, 250);
+            const evalBefore = await evaluatePositionCached(rec.fenBefore, reviewMoveTime);
+            const evalAfter = await evaluatePositionCached(rec.fenAfter, reviewMoveTime);
             rec.analysis = classifyMove(rec, evalBefore, evalAfter, isBook);
         } else if (isBook && rec.analysis.drop <= 120) {
             rec.analysis.classification = 'book';
@@ -2465,6 +2867,8 @@ async function runFullGameReview() {
             blackCount++;
         }
     }
+
+    if (!isReviewMode) return;
 
     let whiteAcc = whiteCount > 0 ? (whiteAccSum / whiteCount).toFixed(1) : '100.0';
     let blackAcc = blackCount > 0 ? (blackAccSum / blackCount).toFixed(1) : '100.0';
@@ -2504,6 +2908,7 @@ function displayReviewStep(index) {
 
     let titleEl = document.getElementById('reviewStepMoveTitle');
     let badgeEl = document.getElementById('reviewStepBadge');
+    let evalEl = document.getElementById('reviewStepEval');
     let commentEl = document.getElementById('reviewStepComment');
     let blunderActEl = document.getElementById('reviewStepBlunderAction');
     let indexTextEl = document.getElementById('reviewStepIndexText');
@@ -2511,8 +2916,11 @@ function displayReviewStep(index) {
     let playedSan = rec.san || uciToSanReadable(rec.uci, rec.boardBefore);
     let bestSan = rec.analysis ? uciToSanReadable(rec.analysis.bestMove, rec.boardBefore) : '';
 
-    if (titleEl) titleEl.innerText = `Move ${rec.moveNumber} (${rec.turn.toUpperCase()}): ${playedSan}`;
+    if (titleEl) titleEl.innerText = `${rec.moveNumber}. ${rec.turn === 'black' ? '...' : ''}${playedSan}`;
     if (indexTextEl) indexTextEl.innerText = `${index + 1} / ${gameMovesRecord.length}`;
+
+    analysisArrows = [];
+    analysisHighlights = { blunder: null, inaccuracy: null, punish: null, best: null };
 
     if (rec.analysis) {
         let c = rec.analysis.classification;
@@ -2520,11 +2928,22 @@ function displayReviewStep(index) {
             badgeEl.className = `classification-pill ${c}`;
             badgeEl.innerText = `${getClassificationSymbol(c)} ${c.toUpperCase()}`;
         }
+        if (evalEl) {
+            let evalScoreStr = (rec.analysis.scoreAfter >= 0 ? '+' : '') + (rec.analysis.scoreAfter / 100).toFixed(1);
+            evalEl.innerText = evalScoreStr;
+        }
+
+        // Update vertical Eval Bar from White's perspective
+        let whiteCp = rec.turn === 'white' ? rec.analysis.scoreAfter : -rec.analysis.scoreAfter;
+        let whiteMate = (rec.analysis.mateAfter !== null && rec.analysis.mateAfter !== undefined)
+            ? (rec.turn === 'white' ? -rec.analysis.mateAfter : rec.analysis.mateAfter)
+            : null;
+        updateEvalBar(whiteCp, whiteMate);
 
         if (c === 'book') {
             if (commentEl) commentEl.innerHTML = `<strong>📖 Book Move:</strong> Standard opening theory move!`;
         } else if (c === 'blunder') {
-            if (commentEl) commentEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Iske badle best move tha: <strong>${bestSan}</strong>`;
+            if (commentEl) commentEl.innerHTML = `<strong>💥 Blunder:</strong> Badi galti! Best move tha: <strong>${bestSan}</strong>`;
         } else if (c === 'inaccuracy') {
             if (commentEl) commentEl.innerHTML = `<strong>⚠️ Inaccuracy:</strong> Kamzor move. Behtar tha: <strong>${bestSan}</strong>`;
         } else if (c === 'mistake') {
@@ -2539,19 +2958,32 @@ function displayReviewStep(index) {
             if (commentEl) commentEl.innerHTML = `<strong>✓ Good Move:</strong> Solid play.`;
         }
 
-        if (c === 'blunder' || c === 'inaccuracy' || c === 'mistake') {
-            if (blunderActEl) {
-                blunderActEl.classList.remove('hidden');
-                let btn = document.getElementById('btnReviewWhyMove') || blunderActEl.querySelector('button');
-                if (btn) {
-                    btn.className = `btn-why-blunder small ${c}`;
-                    if (c === 'blunder') btn.innerText = '💥 Kyu Blunder hai? (Reason & Better Move)';
-                    else if (c === 'inaccuracy') btn.innerText = '⚠️ Kyu Inaccuracy hai? (Reason & Better Move)';
-                    else btn.innerText = '❓ Kyu Mistake hai? (Reason & Better Move)';
-                }
+        // Show Best Move arrow directly on board if a better move existed
+        if (rec.analysis.bestMove && rec.analysis.bestMove !== rec.uci && (c === 'blunder' || c === 'mistake' || c === 'inaccuracy' || c === 'good')) {
+            let bUci = rec.analysis.bestMove;
+            if (bUci.length >= 4) {
+                let bSr = 8 - parseInt(bUci[1], 10);
+                let bSc = bUci.charCodeAt(0) - 97;
+                let bTr = 8 - parseInt(bUci[3], 10);
+                let bTc = bUci.charCodeAt(2) - 97;
+                analysisArrows.push({
+                    sr: bSr, sc: bSc, tr: bTr, tc: bTc,
+                    color: 'rgba(67, 160, 71, 0.85)'
+                });
             }
-        } else {
-            if (blunderActEl) blunderActEl.classList.add('hidden');
+        }
+
+        // Always provide Detail Analysis button for the move currently viewed on board
+        if (blunderActEl) {
+            blunderActEl.classList.remove('hidden');
+            let btn = document.getElementById('btnReviewWhyMove') || blunderActEl.querySelector('button');
+            if (btn) {
+                btn.className = `btn-why-blunder small ${c}`;
+                if (c === 'blunder') btn.innerText = '💥 Kyu Blunder hai? (Detail Analysis)';
+                else if (c === 'inaccuracy') btn.innerText = '⚠️ Kyu Inaccuracy hai? (Detail Analysis)';
+                else if (c === 'mistake') btn.innerText = '❓ Kyu Mistake hai? (Detail Analysis)';
+                else btn.innerText = '🔍 Is Move ko Detail me Analyse Karein';
+            }
         }
     }
 
@@ -2564,6 +2996,7 @@ function displayReviewStep(index) {
             symbol: getClassificationSymbol(rec.analysis.classification)
         };
     }
+    updateMoveHistoryDisplay();
     renderBoard();
 }
 
@@ -2594,6 +3027,7 @@ window.reviewStepWhyBlunder = function() {
             moveUci: rec.uci,
             bestMoveUci: rec.analysis.bestMove,
             punishMoveUci: rec.analysis.punishMove,
+            pvAfter: rec.analysis.pvAfter || [],
             boardBefore: rec.boardBefore,
             boardAfter: rec.boardAfter,
             classification: rec.analysis.classification,
